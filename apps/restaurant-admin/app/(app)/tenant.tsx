@@ -144,7 +144,8 @@ export function TenantProvider({ children, render }: { children: ReactNode; rend
     branchId: branch,
     setBranch,
     can: (k) => keys.has(k),
-    call: (path, opts) => request(path, { ...opts, tenantId, branchId: branch }),
+    // A queued offline bill is sent to the branch it was made in, whatever is selected now.
+    call: (path, opts) => request(path, { branchId: branch, ...opts, tenantId }),
     reloadTenant: loaded.reload,
     switchTenant: () => choose(null),
   };

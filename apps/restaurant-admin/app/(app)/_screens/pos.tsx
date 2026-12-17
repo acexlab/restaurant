@@ -4,6 +4,7 @@ import { Badge, Button, Card, Empty, ErrorBanner, Field, formatDateTime, formatP
 import { useState, type FormEvent } from 'react';
 import { useTenant } from '../tenant';
 import { itemLine, type Order, OrderComposer, rupees, usePolling } from '../shared';
+import { OfflineBilling } from './pos-offline';
 
 interface Invoice {
   seller: { name: string; gstin: string | null; address: string };
@@ -72,6 +73,7 @@ export default function PosScreen() {
     <>
       <PageHeader title="POS & Billing" description="Settle bills by cash, UPI or card. Split payments and GST invoices included." actions={<Button onClick={() => setNewOrder(!newOrder)}>{newOrder ? 'Close' : 'New counter order'}</Button>} />
       <ErrorBanner error={bills.error ?? action.error} />
+      <OfflineBilling onSynced={refresh} />
       {message && <p role="status" className="mb-4 rounded-md bg-emerald-50 px-4 py-2 text-sm text-emerald-800">{message}</p>}
       {newOrder && (
         <Card title="Counter order" className="mb-4">

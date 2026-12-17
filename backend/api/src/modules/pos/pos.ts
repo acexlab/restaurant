@@ -5,6 +5,7 @@ import { Tenant, TenantContext } from '../../common/context';
 import { financialYear, nextNumber } from '../../common/counters';
 import { httpError, parse } from '../../common/http';
 import { AuditService } from '../../core/audit/audit.service';
+import { CartLineSchema } from '../../core/orders/orders.controller';
 import { OrdersService } from '../../core/orders/orders.service';
 import { totals } from '../../core/orders/pricing';
 import { ForModule, TenantScoped } from '../../core/tenancy/tenant.guard';
@@ -21,6 +22,23 @@ const PaymentSchema = z.object({
   amountPaise: z.number().int().min(1).max(100_000_000),
   /** UPI transaction id / card slip number. */
   reference: z.string().trim().max(64).optional(),
+});
+/**
+ * A bill made at the counter while the internet was down, queued in the browser (IndexedDB) and
+ * sent when the connection returns. The idempotency key makes a resend harmless.
+ */
+const OfflineSaleSchema = z.object({
+  idempotencyKey: z.string().uuid(),
+  billedAt: z.string().datetime(),
+  type: z.enum(['TAKEAWAY', 'DINE_IN']).default('TAKEAWAY'),
+  tableId: z.string().uuid().optional(),
+  customerName: z.string().trim().max(80).optional(),
+  lines: z.array(CartLineSchema).min(1).max(100),
+  discountPaise: z.number().int().min(0).default(0),
+  discountReason: z.string().trim().min(2).max(200).optional(),
+  /** What the cashier saw as the total offline (prices from the cached menu). */
+  offlineTotalPaise: z.number().int().min(0),
+  payments: z.array(PaymentSchema).min(1).max(5),
 });
 const RefundSchema = z.object({ reason: z.string().trim().min(2).max(200) });
 const DateQuery = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
@@ -103,20 +121,7 @@ export class PosController {
         data: { tenantId: ctx.tenantId, orderId: id, method: input.method, amountPaise: applied, reference: input.reference, receivedById: ctx.userId },
       });
 
-      let result: Order = order;
-      if (applied === remaining) {
-        const today = localDate((await tx.tenant.findUniqueOrThrow({ where: { id: ctx.tenantId } })).timezone);
-        const fy = financialYear(today);
-        const invoiceNumber = `INV/${fy.label}/${String(await nextNumber(tx, ctx.tenantId, 'invoice', fy.start)).padStart(6, '0')}`;
-        result = await tx.order.update({ where: { id }, data: { paymentStatus: 'PAID', invoiceNumber } });
-        await this.outbox.publish(tx, ctx, {
-          eventName: 'payment.completed',
-          sourceModule: MODULE_ID,
-          entityId: id,
-          payload: { orderId: id, label: order.label, invoiceNumber, totalPaise: order.totalPaise, methods: [...new Set([...order.payments.map((p) => p.method), input.method])] },
-        });
-        await this.orders.completeIfDone(tx, ctx, result);
-      }
+      const result = applied === remaining ? await this.markPaid(tx, ctx, order, [...order.payments.map((p) => p.method), input.method]) : order;
       return { order: result, balancePaise: remaining - applied, changePaise: input.amountPaise - applied };
     });
   }
@@ -191,6 +196,63 @@ export class PosController {
         unpaidOrders: orders.filter((o) => o.paymentStatus === 'UNPAID' && o.status !== 'CANCELLED').length,
       };
     });
+  }
+
+  /**
+   * Sync one bill made offline: the order is created as already handed over, the payments taken
+   * are recorded, and it closes if they cover the server's total. Prices are worked out again from
+   * the live menu; if they changed while offline, the difference is returned (and audited) so the
+   * cashier can settle the balance instead of the bill silently disagreeing with the cash.
+   */
+  @Post('offline-sales')
+  @TenantScoped('pos.operate')
+  offlineSale(@Tenant() ctx: TenantContext, @Body() body: unknown) {
+    const input = parse(OfflineSaleSchema, body);
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const existing = await tx.order.findUnique({ where: { tenantId_idempotencyKey: { tenantId: ctx.tenantId, idempotencyKey: input.idempotencyKey } }, include: { payments: true } });
+      if (existing) return { order: existing, duplicate: true, balancePaise: existing.totalPaise - paidSoFar(existing.payments), differencePaise: existing.totalPaise - input.offlineTotalPaise };
+      if (input.discountPaise && !input.discountReason) throw httpError(HttpStatus.BAD_REQUEST, 'REASON_REQUIRED', 'Give a reason for the discount');
+      const tz = (await tx.tenant.findUniqueOrThrow({ where: { id: ctx.tenantId } })).timezone;
+      const created = await this.orders.create(
+        tx,
+        ctx,
+        { source: 'POS', type: input.type, tableId: input.tableId, customerName: input.customerName, lines: input.lines, branchId: ctx.branchId, discountPaise: input.discountPaise, idempotencyKey: input.idempotencyKey, notes: `Billed offline at ${input.billedAt}` },
+        localDate(tz, new Date(input.billedAt)),
+      );
+      // The food has already gone out: a takeaway is handed over when ready, dine-in when served.
+      let order = await this.orders.transition(tx, ctx, created.id, 'READY');
+      if (input.type === 'DINE_IN') order = await this.orders.transition(tx, ctx, created.id, 'SERVED');
+
+      let remaining = created.totalPaise;
+      for (const p of input.payments) {
+        const applied = Math.min(p.amountPaise, remaining);
+        if (!applied) break;
+        await tx.payment.create({ data: { tenantId: ctx.tenantId, orderId: created.id, method: p.method, amountPaise: applied, reference: p.reference, receivedById: ctx.userId, createdAt: new Date(input.billedAt) } });
+        remaining -= applied;
+      }
+      const differencePaise = created.totalPaise - input.offlineTotalPaise;
+      if (input.discountPaise || differencePaise) {
+        await this.audit.record(tx, ctx, { action: 'pos.offline_sale', entityType: 'Order', entityId: created.id, after: { totalPaise: created.totalPaise, offlineTotalPaise: input.offlineTotalPaise, discountPaise: input.discountPaise }, metadata: { reason: input.discountReason } });
+      }
+      if (remaining === 0) await this.markPaid(tx, ctx, created, input.payments.map((p) => p.method), tz);
+      return { order: await tx.order.findUniqueOrThrow({ where: { id: created.id } }), duplicate: false, balancePaise: remaining, differencePaise };
+    });
+  }
+
+  /** Numbers the GST invoice, marks the order paid, publishes payment.completed and closes it if handed over. */
+  private async markPaid(tx: Tx, ctx: TenantContext, order: Pick<Order, 'id' | 'label' | 'totalPaise'>, methods: string[], tz?: string) {
+    const today = localDate(tz ?? (await tx.tenant.findUniqueOrThrow({ where: { id: ctx.tenantId } })).timezone);
+    const fy = financialYear(today);
+    const invoiceNumber = `INV/${fy.label}/${String(await nextNumber(tx, ctx.tenantId, 'invoice', fy.start)).padStart(6, '0')}`;
+    const result = await tx.order.update({ where: { id: order.id }, data: { paymentStatus: 'PAID', invoiceNumber } });
+    await this.outbox.publish(tx, ctx, {
+      eventName: 'payment.completed',
+      sourceModule: MODULE_ID,
+      entityId: order.id,
+      payload: { orderId: order.id, label: order.label, invoiceNumber, totalPaise: order.totalPaise, methods: [...new Set(methods)] },
+    });
+    await this.orders.completeIfDone(tx, ctx, result);
+    return result;
   }
 
   /** Row-locks the order so two cashiers can't settle the same bill twice. */
