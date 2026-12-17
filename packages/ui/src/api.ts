@@ -36,7 +36,8 @@ export async function apiRequest<T>(token: string | null, path: string, opts: Re
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
+  // Exports (CSV) come back as text; everything else is JSON.
+  const data = !text ? null : (res.headers.get('content-type') ?? '').startsWith('text/') ? text : JSON.parse(text);
   if (!res.ok) {
     const e = data?.error ?? {};
     throw new ApiError(res.status, e.code ?? 'HTTP_ERROR', e.message ?? res.statusText, e.details);

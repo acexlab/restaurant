@@ -28,7 +28,7 @@ export const NAVIGATION: NavItem[] = [
   { key: 'inventory', label: 'Inventory', path: '/inventory', moduleId: 'inventory', permission: 'inventory.view' },
   { key: 'procurement', label: 'Purchasing', path: '/procurement', moduleId: 'procurement', permission: 'procurement.view' },
   { key: 'staff', label: 'Staff', path: '/staff', moduleId: 'staff', permission: 'staff.attendance.view' },
-  { key: 'expenses', label: 'Expenses', path: '/expenses', moduleId: 'finance', permission: 'finance.view' },
+  { key: 'finance', label: 'Finance', path: '/finance', moduleId: 'finance', permission: 'finance.view' },
   { key: 'analytics', label: 'Analytics', path: '/analytics', moduleId: 'analytics', permission: 'analytics.view' },
   { key: 'branches', label: 'Branches', path: '/branches', permission: 'branches.view' },
   { key: 'branch_menu', label: 'Branch Menu & Prices', path: '/branch-menu', moduleId: 'multi_branch', permission: 'menu.modify' },

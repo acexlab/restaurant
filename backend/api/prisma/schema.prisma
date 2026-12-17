@@ -1076,3 +1076,46 @@ model Attendance {
   @@index([tenantId, date])
   @@map("staff_attendance")
 }
+
+// ───────────────────── Finance (module: finance) ─────────────────────
+
+model Expense {
+  id          String        @id @default(uuid()) @db.Uuid
+  tenantId    String        @db.Uuid
+  branchId    String?       @db.Uuid
+  spentOn     DateTime      @db.Date
+  /// Rent, Salaries, Electricity, Gas, Repairs, Marketing, Other…
+  category    String
+  description String?
+  amountPaise Int
+  method      PaymentMethod
+  reference   String?
+  createdById String?       @db.Uuid
+  createdAt   DateTime      @default(now())
+  /// Voided entries stay for the audit trail but are left out of every total.
+  voidedAt    DateTime?
+
+  @@index([tenantId, spentOn])
+  @@map("expenses")
+}
+
+/// End-of-day cash count for a till (one per branch per day).
+model CashUp {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @db.Uuid
+  branchId          String?  @db.Uuid
+  date              DateTime @db.Date
+  openingFloatPaise Int
+  cashSalesPaise    Int
+  cashPaidOutPaise  Int
+  expectedPaise     Int
+  countedPaise      Int
+  /// counted − expected: negative means cash is short.
+  variancePaise     Int
+  note              String?
+  closedById        String?  @db.Uuid
+  createdAt         DateTime @default(now())
+
+  @@index([tenantId, date])
+  @@map("cash_ups")
+}

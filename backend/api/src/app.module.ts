@@ -35,6 +35,7 @@ import { AggregatorWebhookController, DeliveryController } from './modules/deliv
 import { DeliveryService } from './modules/delivery/delivery.service';
 import { ProcurementController } from './modules/procurement/procurement';
 import { StaffController } from './modules/staff/staff';
+import { FinanceController } from './modules/finance/finance';
 
 /**
  * Modular monolith (spec 3): one deployable, with core services, the module registry and the
@@ -70,6 +71,7 @@ import { StaffController } from './modules/staff/staff';
     AggregatorWebhookController,
     ProcurementController,
     StaffController,
+    FinanceController,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
