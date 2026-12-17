@@ -34,6 +34,7 @@ import { MultiBranchController } from './modules/multi-branch/multi-branch';
 import { AggregatorWebhookController, DeliveryController } from './modules/delivery/delivery.controller';
 import { DeliveryService } from './modules/delivery/delivery.service';
 import { ProcurementController } from './modules/procurement/procurement';
+import { StaffController } from './modules/staff/staff';
 
 /**
  * Modular monolith (spec 3): one deployable, with core services, the module registry and the
@@ -68,6 +69,7 @@ import { ProcurementController } from './modules/procurement/procurement';
     DeliveryController,
     AggregatorWebhookController,
     ProcurementController,
+    StaffController,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

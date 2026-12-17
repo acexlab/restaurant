@@ -39,7 +39,10 @@ const ManualSchema = z.object({
   notes: z.string().trim().max(300).optional(),
 });
 const RejectSchema = z.object({ reason: z.string().trim().min(2).max(200) });
-const AssignSchema = z.object({ riderName: z.string().trim().min(1).max(80), riderPhone: indianMobile.optional(), riderStaffId: z.string().uuid().optional() });
+const AssignSchema = z.union([
+  z.object({ riderStaffId: z.string().uuid() }),
+  z.object({ riderName: z.string().trim().min(1).max(80), riderPhone: indianMobile.optional() }),
+]);
 const SettingsSchema = z.object({ deliveryFeePaise: paise });
 const InboxQuery = z.object({ view: z.enum(['active', 'today']).default('active'), channel: z.enum(['OWN', 'SWIGGY', 'ZOMATO']).optional() });
 const ChannelParam = z.enum(['swiggy', 'zomato']);
@@ -156,8 +159,17 @@ export class DeliveryController {
   @HttpCode(HttpStatus.OK)
   @TenantScoped('delivery.manage')
   assign(@Tenant() ctx: TenantContext, @Param('orderId', ParseUUIDPipe) id: string, @Body() body: unknown) {
-    const rider = parse(AssignSchema, body);
-    return this.prisma.withTenant(ctx, async (tx) => this.delivery.assign(tx, await this.delivery.forOrder(tx, ctx, id), rider));
+    const input = parse(AssignSchema, body);
+    return this.prisma.withTenant(ctx, async (tx) => {
+      let rider: { riderName: string; riderPhone?: string; riderStaffId?: string };
+      if ('riderStaffId' in input) {
+        // A rider from the Staff module: name and phone come from the staff record.
+        const m = await tx.staffMember.findFirst({ where: { id: input.riderStaffId, tenantId: ctx.tenantId, isActive: true } });
+        if (!m) throw httpError(HttpStatus.BAD_REQUEST, 'STAFF_NOT_FOUND', 'Rider not found in staff records');
+        rider = { riderName: m.fullName, riderPhone: m.phone ?? undefined, riderStaffId: m.id };
+      } else rider = input;
+      return this.delivery.assign(tx, await this.delivery.forOrder(tx, ctx, id), rider);
+    });
   }
 
   @Post(':orderId/picked-up')

@@ -25,12 +25,14 @@ const parseLines = (s: string) =>
 
 /** One inbox for own delivery, Swiggy and Zomato orders. */
 export default function DeliveryScreen() {
-  const { call } = useTenant();
+  const { call, can } = useTenant();
   const action = useAction();
   const [view, setView] = useState('active');
   const inbox = useLoad(() => call<Delivery[]>(`/delivery/inbox?view=${view}`), [view]);
   const settings = useLoad(() => call<Settings>('/delivery/settings'), []);
   const menu = useLoad(() => call<MenuCategory[]>('/menu'), []);
+  // Riders come from the Staff module when it is on; otherwise the rider's name is typed.
+  const riders = useLoad(() => (can('staff') ? call<{ id: string; fullName: string }[]>('/staff/members?role=rider') : Promise.resolve([])), []);
   usePolling(inbox.reload);
   const [own, setOwn] = useState({ name: '', phone: '', address: '', itemId: '', qty: '1' });
   const [lines, setLines] = useState<{ menuItemId: string; name: string; quantity: number }[]>([]);
@@ -107,7 +109,12 @@ export default function DeliveryScreen() {
               <div className="mt-3 flex flex-wrap gap-2">
                 {d.status === 'PENDING' && <><Button disabled={action.busy} onClick={() => act(d, 'accept')}>Accept</Button><Button variant="ghost" disabled={action.busy} onClick={() => reject(d)}>Reject</Button></>}
                 {d.status === 'ACCEPTED' && <Button disabled={action.busy} onClick={() => act(d, 'ready')}>Food ready</Button>}
-                {d.channel === 'OWN' && ['ACCEPTED', 'READY', 'ASSIGNED'].includes(d.status) && <Button variant="secondary" disabled={action.busy} onClick={() => assign(d)}>{d.riderName ? 'Change rider' : 'Assign rider'}</Button>}
+                {d.channel === 'OWN' && ['ACCEPTED', 'READY', 'ASSIGNED'].includes(d.status) && riders.data?.length ? (
+                  <Select aria-label="Rider" className="w-40" value="" disabled={action.busy} onChange={(e) => act(d, 'assign', { riderStaffId: e.target.value })}>
+                    <option value="">{d.riderName ? 'Change rider…' : 'Assign rider…'}</option>
+                    {riders.data.map((r) => <option key={r.id} value={r.id}>{r.fullName}</option>)}
+                  </Select>
+                ) : d.channel === 'OWN' && ['ACCEPTED', 'READY', 'ASSIGNED'].includes(d.status) && <Button variant="secondary" disabled={action.busy} onClick={() => assign(d)}>{d.riderName ? 'Change rider' : 'Assign rider'}</Button>}
                 {['READY', 'ASSIGNED'].includes(d.status) && <Button disabled={action.busy} onClick={() => act(d, 'picked-up')}>Picked up</Button>}
                 {d.status === 'PICKED_UP' && <Button disabled={action.busy} onClick={() => act(d, 'delivered')}>Delivered</Button>}
               </div>

@@ -1007,3 +1007,72 @@ model SupplierPayment {
   @@index([tenantId, supplierId])
   @@map("supplier_payments")
 }
+
+// ───────────────────── Staff (module: staff) ─────────────────────
+
+/// A person who works at the restaurant. Not every staff member has a login (employeeId).
+model StaffMember {
+  id                 String       @id @default(uuid()) @db.Uuid
+  tenantId           String       @db.Uuid
+  /// null = works across branches.
+  branchId           String?      @db.Uuid
+  /// Linked admin login, if the person also uses Xeva.
+  employeeId         String?      @db.Uuid
+  fullName           String
+  phone              String?
+  /// Job role, e.g. Chef, Waiter, Cashier, Rider.
+  role               String
+  monthlySalaryPaise Int?
+  joinedOn           DateTime?    @db.Date
+  isActive           Boolean      @default(true)
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+  shifts             StaffShift[]
+  attendance         Attendance[]
+
+  @@index([tenantId, branchId])
+  @@map("staff_members")
+}
+
+model StaffShift {
+  id        String      @id @default(uuid()) @db.Uuid
+  tenantId  String      @db.Uuid
+  staffId   String      @db.Uuid
+  branchId  String?     @db.Uuid
+  date      DateTime    @db.Date
+  /// Local times "HH:MM"; an end before the start runs past midnight.
+  startTime String
+  endTime   String
+  note      String?
+  createdAt DateTime    @default(now())
+  staff     StaffMember @relation(fields: [staffId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, date])
+  @@map("staff_shifts")
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LEAVE
+  HALF_DAY
+}
+
+model Attendance {
+  id         String           @id @default(uuid()) @db.Uuid
+  tenantId   String           @db.Uuid
+  staffId    String           @db.Uuid
+  date       DateTime         @db.Date
+  status     AttendanceStatus
+  checkInAt  DateTime?
+  checkOutAt DateTime?
+  note       String?
+  markedById String?          @db.Uuid
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  staff      StaffMember      @relation(fields: [staffId], references: [id], onDelete: Cascade)
+
+  @@unique([staffId, date])
+  @@index([tenantId, date])
+  @@map("staff_attendance")
+}

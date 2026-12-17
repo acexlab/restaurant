@@ -18,6 +18,8 @@ describe('Delivery inbox', () => {
     [/^\/menu$/, []],
     [/^\/delivery\/o1\/accept$/, {}],
     [/^\/delivery\/aggregator-orders$/, {}],
+    [/^\/staff\/members/, []],
+    [/^\/delivery\/o2\/assign$/, {}],
   ]));
 
   it('shows Swiggy and own orders side by side with the right actions', async () => {
@@ -39,5 +41,12 @@ describe('Delivery inbox', () => {
     await waitFor(() => expect(calls.find((c) => c.path === '/delivery/aggregator-orders')?.body).toEqual({
       channel: 'SWIGGY', externalOrderId: 'Z-9', lines: [{ name: 'Meals', quantity: 2, unitPricePaise: 24000 / 2 }, { name: 'Tea', quantity: 1, unitPricePaise: 1550 }],
     }));
+  });
+
+  it('assigns a rider from the staff records', async () => {
+    setRoutes([[/^\/staff\/members/, [{ id: 'm2', fullName: 'Ravi K' }]], [/^\/delivery\/inbox/, [delivery('OWN', 'READY', 'o2')]], [/^\/delivery\/settings$/, { deliveryFeePaise: 4000, channels: [] }], [/^\/menu$/, []], [/^\/delivery\/o2\/assign$/, {}]]);
+    render(<DeliveryScreen />);
+    fireEvent.change(await screen.findByLabelText('Rider'), { target: { value: 'm2' } });
+    await waitFor(() => expect(calls.find((c) => c.path === '/delivery/o2/assign')?.body).toEqual({ riderStaffId: 'm2' }));
   });
 });
