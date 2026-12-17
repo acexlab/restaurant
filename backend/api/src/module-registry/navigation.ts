@@ -26,7 +26,7 @@ export const NAVIGATION: NavItem[] = [
   { key: 'customers', label: 'Customers', path: '/customers', moduleId: 'crm', permission: 'customers.view' },
   { key: 'marketing', label: 'Marketing', path: '/marketing', moduleId: 'marketing', permission: 'marketing.view' },
   { key: 'inventory', label: 'Inventory', path: '/inventory', moduleId: 'inventory', permission: 'inventory.view' },
-  { key: 'procurement', label: 'Procurement', path: '/procurement', moduleId: 'procurement', permission: 'procurement.view' },
+  { key: 'procurement', label: 'Purchasing', path: '/procurement', moduleId: 'procurement', permission: 'procurement.view' },
   { key: 'staff', label: 'Staff', path: '/staff', moduleId: 'staff', permission: 'staff.attendance.view' },
   { key: 'expenses', label: 'Expenses', path: '/expenses', moduleId: 'finance', permission: 'finance.view' },
   { key: 'analytics', label: 'Analytics', path: '/analytics', moduleId: 'analytics', permission: 'analytics.view' },

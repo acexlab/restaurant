@@ -873,3 +873,137 @@ model Delivery {
   @@index([tenantId, status])
   @@map("deliveries")
 }
+
+// ───────────────────── Purchasing (module: procurement) ─────────────────────
+
+/// Something the kitchen buys and stocks. Quantities in `unit` (kg, l, pcs...), 3 decimals.
+model Ingredient {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  /// null = stocked centrally / single outlet.
+  branchId     String?  @db.Uuid
+  name         String
+  unit         String
+  stockQty     Decimal  @default(0) @db.Decimal(12, 3)
+  reorderLevel Decimal  @default(0) @db.Decimal(12, 3)
+  /// Last purchase cost per unit, in paise.
+  costPaise    Int      @default(0)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([tenantId, branchId])
+  @@map("ingredients")
+}
+
+model Supplier {
+  id        String          @id @default(uuid()) @db.Uuid
+  tenantId  String          @db.Uuid
+  name      String
+  phone     String?
+  gstin     String?
+  address   String?
+  isActive  Boolean         @default(true)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  orders    PurchaseOrder[]
+
+  @@index([tenantId])
+  @@map("suppliers")
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  ORDERED
+  PARTIAL
+  RECEIVED
+  CANCELLED
+}
+
+model PurchaseOrder {
+  id          String              @id @default(uuid()) @db.Uuid
+  tenantId    String              @db.Uuid
+  branchId    String?             @db.Uuid
+  supplierId  String              @db.Uuid
+  number      Int
+  label       String
+  status      PurchaseOrderStatus @default(DRAFT)
+  expectedOn  DateTime?           @db.Date
+  notes       String?
+  totalPaise  Int
+  createdById String?             @db.Uuid
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  supplier    Supplier            @relation(fields: [supplierId], references: [id])
+  lines       PurchaseOrderLine[]
+
+  @@unique([tenantId, number])
+  @@index([tenantId, status])
+  @@map("purchase_orders")
+}
+
+model PurchaseOrderLine {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @db.Uuid
+  purchaseOrderId String        @db.Uuid
+  ingredientId    String        @db.Uuid
+  quantity        Decimal       @db.Decimal(12, 3)
+  receivedQty     Decimal       @default(0) @db.Decimal(12, 3)
+  unitCostPaise   Int
+  order           PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+
+  @@index([purchaseOrderId])
+  @@map("purchase_order_lines")
+}
+
+/// Goods received note: adds stock and is what the restaurant owes the supplier.
+model GoodsReceipt {
+  id              String             @id @default(uuid()) @db.Uuid
+  tenantId        String             @db.Uuid
+  branchId        String?            @db.Uuid
+  supplierId      String             @db.Uuid
+  purchaseOrderId String?            @db.Uuid
+  receivedOn      DateTime           @db.Date
+  /// Supplier's bill / invoice number.
+  invoiceRef      String?
+  /// Goods value before tax, in paise.
+  subtotalPaise   Int
+  /// Input GST on the supplier's bill, in paise.
+  taxPaise        Int                @default(0)
+  totalPaise      Int
+  receivedById    String?            @db.Uuid
+  createdAt       DateTime           @default(now())
+  lines           GoodsReceiptLine[]
+
+  @@index([tenantId, receivedOn])
+  @@index([tenantId, supplierId])
+  @@map("goods_receipts")
+}
+
+model GoodsReceiptLine {
+  id             String       @id @default(uuid()) @db.Uuid
+  tenantId       String       @db.Uuid
+  goodsReceiptId String       @db.Uuid
+  ingredientId   String       @db.Uuid
+  quantity       Decimal      @db.Decimal(12, 3)
+  unitCostPaise  Int
+  receipt        GoodsReceipt @relation(fields: [goodsReceiptId], references: [id], onDelete: Cascade)
+
+  @@index([goodsReceiptId])
+  @@map("goods_receipt_lines")
+}
+
+model SupplierPayment {
+  id          String        @id @default(uuid()) @db.Uuid
+  tenantId    String        @db.Uuid
+  supplierId  String        @db.Uuid
+  amountPaise Int
+  method      PaymentMethod
+  paidOn      DateTime      @db.Date
+  reference   String?
+  createdById String?       @db.Uuid
+  createdAt   DateTime      @default(now())
+
+  @@index([tenantId, supplierId])
+  @@map("supplier_payments")
+}
