@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpStatus, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
@@ -50,6 +50,7 @@ const UpdateTenantSchema = z.object({
 });
 
 const CreateBranchSchema = CreateTenantSchema.shape.firstBranch.extend({ gstin: gstin.optional() });
+const UpdateBranchSchema = CreateBranchSchema.omit({ code: true }).partial().extend({ isActive: z.boolean().optional() });
 
 const SupportGrantSchema = z.object({
   reason: z.string().min(10).max(500),
@@ -235,6 +236,19 @@ export class TenantsController {
       const branch = await tx.branch.create({ data: { tenantId: ctx.tenantId, ...input } });
       await this.audit.record(tx, ctx, { action: 'branch.created', entityType: 'Branch', entityId: branch.id, after: branch });
       return branch;
+    });
+  }
+
+  @Patch(':tenantId/branches/:branchId')
+  @TenantScoped('branches.manage')
+  async updateBranch(@Tenant() ctx: TenantContext, @Param('branchId', ParseUUIDPipe) branchId: string, @Body() body: unknown) {
+    const input = parse(UpdateBranchSchema, body);
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const before = await tx.branch.findFirst({ where: { id: branchId, tenantId: ctx.tenantId, deletedAt: null } });
+      if (!before) throw httpError(HttpStatus.NOT_FOUND, 'BRANCH_NOT_FOUND', 'Branch not found');
+      const after = await tx.branch.update({ where: { id: branchId }, data: input });
+      await this.audit.record(tx, ctx, { action: 'branch.updated', entityType: 'Branch', entityId: branchId, before, after });
+      return after;
     });
   }
 }

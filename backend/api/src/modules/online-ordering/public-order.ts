@@ -1,9 +1,10 @@
-import { Body, Controller, Get, HttpStatus, Ip, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpStatus, Ip, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { httpError, indianMobile, parse } from '../../common/http';
 import { notFound, rateLimit, withPublicTenant } from '../../common/public';
 import { Public } from '../../core/identity/auth.guards';
+import { applyOverride, branchOverrides } from '../../core/menu/branch-pricing';
 import { CartLineSchema } from '../../core/orders/orders.controller';
 import { OrdersService } from '../../core/orders/orders.service';
 import { isFeatureEnabled } from '../../module-registry/module-registry.service';
@@ -34,11 +35,13 @@ export class PublicOrderController {
     private readonly orders: OrdersService,
   ) {}
 
-  /** Browsable without login, even with ordering switched off (QR Menu standalone). */
+  /** Browsable without login, even with ordering switched off (QR Menu standalone). ?branch=CODE shows that branch's prices. */
   @Get('menu')
-  menu(@Param('slug') slug: string) {
-    return withPublicTenant(this.prisma, slug, MENU_MODULES, (tx, tenant) =>
-      tx.menuCategory.findMany({
+  menu(@Param('slug') slug: string, @Query('branch') branchCode?: string) {
+    return withPublicTenant(this.prisma, slug, MENU_MODULES, async (tx, tenant) => {
+      const branch = branchCode ? await this.branchByCode(tx, tenant.id, branchCode) : null;
+      const overrides = await branchOverrides(tx, tenant.id, branch?.id);
+      const cats = await tx.menuCategory.findMany({
         where: { tenantId: tenant.id, isActive: true },
         orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
         select: {
@@ -55,8 +58,9 @@ export class PublicOrderController {
             },
           },
         },
-      }),
-    );
+      });
+      return cats.map((c) => ({ ...c, items: c.items.map((i) => applyOverride(i, overrides.get(i.id))) }));
+    });
   }
 
   /** What the guest at this table can do. */
@@ -64,8 +68,10 @@ export class PublicOrderController {
   table(@Param('slug') slug: string, @Param('qrToken') qrToken: string) {
     return withPublicTenant(this.prisma, slug, MENU_MODULES, async (tx, tenant, { active }) => {
       const table = await this.tableByToken(tx, tenant.id, qrToken);
+      const branch = table.branchId ? await tx.branch.findFirst({ where: { id: table.branchId, tenantId: tenant.id } }) : null;
       return {
         tableCode: table.code,
+        ...(branch ? { branchCode: branch.code } : {}),
         canOrder: active.has('online_ordering') && (await isFeatureEnabled(tx, tenant.id, 'online_ordering', 'dine_in')),
         canCallWaiter: active.has('waiter_management') && (await isFeatureEnabled(tx, tenant.id, 'waiter_management', 'service_requests')),
       };
@@ -130,5 +136,11 @@ export class PublicOrderController {
     const t = await tx.diningTable.findFirst({ where: { qrToken, tenantId, isActive: true } });
     if (!t) throw notFound();
     return t;
+  }
+
+  private async branchByCode(tx: Tx, tenantId: string, code: string) {
+    const b = await tx.branch.findFirst({ where: { tenantId, code, isActive: true, deletedAt: null } });
+    if (!b) throw notFound();
+    return b;
   }
 }

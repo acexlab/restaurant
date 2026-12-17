@@ -15,6 +15,8 @@ export interface RequestOptions {
   body?: unknown;
   /** Sent as X-Xeva-Tenant. The server verifies membership; this only selects. */
   tenantId?: string | null;
+  /** Sent as X-Xeva-Branch: scopes the request to one branch (verified by the server). */
+  branchId?: string | null;
 }
 
 /**
@@ -26,6 +28,7 @@ export async function apiRequest<T>(token: string | null, path: string, opts: Re
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
   if (opts.tenantId) headers['X-Xeva-Tenant'] = opts.tenantId;
+  if (opts.branchId) headers['X-Xeva-Branch'] = opts.branchId;
 
   const res = await fetch(`/api/v1${path}`, {
     method: opts.method ?? 'GET',

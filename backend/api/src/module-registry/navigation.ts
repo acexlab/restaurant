@@ -30,6 +30,8 @@ export const NAVIGATION: NavItem[] = [
   { key: 'expenses', label: 'Expenses', path: '/expenses', moduleId: 'finance', permission: 'finance.view' },
   { key: 'analytics', label: 'Analytics', path: '/analytics', moduleId: 'analytics', permission: 'analytics.view' },
   { key: 'branches', label: 'Branches', path: '/branches', permission: 'branches.view' },
+  { key: 'branch_menu', label: 'Branch Menu & Prices', path: '/branch-menu', moduleId: 'multi_branch', permission: 'menu.modify' },
+  { key: 'branch_reports', label: 'Branch Reports', path: '/reports', moduleId: 'multi_branch', permission: 'reports.branches' },
   { key: 'team', label: 'Team', path: '/team', permission: 'employees.view' },
   { key: 'audit', label: 'Audit Log', path: '/audit', permission: 'audit.view' },
   { key: 'settings', label: 'Settings', path: '/settings', permission: 'tenant.manage' },

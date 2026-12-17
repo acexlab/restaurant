@@ -4,6 +4,7 @@ import { Tenant, TenantContext } from '../../common/context';
 import { httpError, parse } from '../../common/http';
 import { PrismaService, Tx } from '../../prisma/prisma.service';
 import { TenantScoped } from '../tenancy/tenant.guard';
+import { applyOverride, branchOverrides } from './branch-pricing';
 
 const paise = z.number().int().min(0).max(10_000_000);
 const CategorySchema = z.object({
@@ -37,16 +38,25 @@ const include = { variants: true, addons: true } as const;
 export class MenuController {
   constructor(private readonly prisma: PrismaService) {}
 
+  /** With a branch selected (X-Xeva-Branch) items show that branch's prices; `base` keeps the central values. */
   @Get()
   @TenantScoped('menu.view')
   menu(@Tenant() ctx: TenantContext) {
-    return this.prisma.withTenant(ctx, (tx) =>
-      tx.menuCategory.findMany({
-        where: { tenantId: ctx.tenantId },
-        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-        include: { items: { where: { deletedAt: null }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], include } },
-      }),
-    );
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const [cats, overrides] = await Promise.all([
+        tx.menuCategory.findMany({
+          where: { tenantId: ctx.tenantId },
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+          include: { items: { where: { deletedAt: null }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], include } },
+        }),
+        branchOverrides(tx, ctx.tenantId, ctx.branchId),
+      ]);
+      if (!overrides.size) return cats;
+      return cats.map((c) => ({
+        ...c,
+        items: c.items.map((i) => ({ ...applyOverride(i, overrides.get(i.id)), base: { pricePaise: i.pricePaise, isAvailable: i.isAvailable, variants: i.variants } })),
+      }));
+    });
   }
 
   @Post('categories')

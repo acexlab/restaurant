@@ -7,7 +7,7 @@ import { useTenant } from '../tenant';
 interface Branch { id: string; code: string; name: string; city: string | null; state: string; isActive: boolean }
 
 export default function BranchesPage() {
-  const { tenant, call, can } = useTenant();
+  const { tenant, call, can, reloadTenant } = useTenant();
   const action = useAction();
   const [form, setForm] = useState({ code: '', name: '', city: '' });
   const { data, error, reload } = useLoad(() => call<Branch[]>(`/tenants/${tenant.id}/branches`), [tenant.id]);
@@ -37,13 +37,22 @@ export default function BranchesPage() {
       )}
       <Card title="All branches">
         {!data ? <Loading /> : (
-          <Table head={['Code', 'Name', 'Location', 'Status']}>
+          <Table head={['Code', 'Name', 'Location', 'Status', '']}>
             {data.map((b) => (
               <tr key={b.id}>
                 <Td className="font-mono text-xs">{b.code}</Td>
                 <Td className="font-medium text-stone-900">{b.name}</Td>
                 <Td>{[b.city, b.state].filter(Boolean).join(', ')}</Td>
                 <Td><Badge>{b.isActive ? 'ACTIVE' : 'DISABLED'}</Badge></Td>
+                <Td>
+                  {can('settings') && (
+                    <Button variant="ghost" disabled={action.busy} onClick={() => void action.run(async () => {
+                      await call(`/tenants/${tenant.id}/branches/${b.id}`, { method: 'PATCH', body: { isActive: !b.isActive } });
+                      reload();
+                      reloadTenant();
+                    })}>{b.isActive ? 'Close branch' : 'Reopen'}</Button>
+                  )}
+                </Td>
               </tr>
             ))}
           </Table>

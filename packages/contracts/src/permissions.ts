@@ -43,7 +43,8 @@ export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
     name: 'General Manager',
     permissions: ['tenant.view', 'branches.view', 'employees.view', 'modules.view', 'integrations.view', 'audit.view',
       'orders.view', 'orders.modify', 'orders.cancel', 'menu.view', 'menu.modify', 'tokens.view', 'tokens.manage',
-      'kitchen.view', 'pos.view', 'analytics.view'],
+      'kitchen.view', 'pos.view', 'analytics.view', 'reports.branches', 'delivery.view', 'delivery.manage',
+      'staff.attendance.view', 'staff.attendance.modify', 'procurement.view', 'finance.view'],
   },
   {
     key: 'branch_manager',
@@ -52,12 +53,12 @@ export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
       'tokens.view', 'tokens.manage', 'kitchen.view', 'pos.view', 'staff.attendance.view'],
   },
   { key: 'receptionist', name: 'Receptionist', permissions: ['tokens.view', 'tokens.manage', 'reservations.view', 'reservations.manage', 'tables.view'] },
-  { key: 'cashier', name: 'Cashier', permissions: ['orders.view', 'orders.create', 'menu.view', 'tables.view', 'pos.view', 'pos.operate'] },
+  { key: 'cashier', name: 'Cashier', permissions: ['orders.view', 'orders.create', 'menu.view', 'tables.view', 'pos.view', 'pos.operate', 'delivery.view'] },
   { key: 'chef', name: 'Chef', permissions: ['kitchen.view', 'kitchen.manage'] },
   { key: 'kitchen_supervisor', name: 'Kitchen Supervisor', permissions: ['kitchen.view', 'kitchen.manage', 'inventory.view'] },
   { key: 'waiter', name: 'Waiter', permissions: ['orders.view', 'orders.create', 'orders.modify', 'menu.view', 'waiter.view', 'waiter.manage', 'tables.view'] },
-  { key: 'storekeeper', name: 'Storekeeper', permissions: ['inventory.view', 'inventory.manage', 'procurement.view'] },
-  { key: 'accountant', name: 'Accountant', permissions: ['finance.view', 'finance.manage', 'analytics.view', 'pos.view'] },
+  { key: 'storekeeper', name: 'Storekeeper', permissions: ['inventory.view', 'inventory.manage', 'procurement.view', 'procurement.manage'] },
+  { key: 'accountant', name: 'Accountant', permissions: ['finance.view', 'finance.manage', 'analytics.view', 'reports.branches', 'pos.view', 'procurement.view'] },
   { key: 'marketing_manager', name: 'Marketing Manager', permissions: ['customers.view', 'marketing.view', 'marketing.manage'] },
 ];
 

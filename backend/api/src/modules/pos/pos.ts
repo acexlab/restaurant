@@ -48,7 +48,7 @@ export class PosController {
   open(@Tenant() ctx: TenantContext) {
     return this.prisma.withTenant(ctx, (tx) =>
       tx.order.findMany({
-        where: { tenantId: ctx.tenantId, paymentStatus: 'UNPAID', status: { not: 'CANCELLED' } },
+        where: { tenantId: ctx.tenantId, paymentStatus: 'UNPAID', status: { not: 'CANCELLED' }, ...(ctx.branchId ? { branchId: ctx.branchId } : {}) },
         include: { items: true, payments: true },
         orderBy: { createdAt: 'asc' },
       }),
@@ -172,7 +172,7 @@ export class PosController {
     const { date } = parse(DateQuery, q);
     return this.prisma.withTenant(ctx, async (tx) => {
       const day = date ?? localDate((await tx.tenant.findUniqueOrThrow({ where: { id: ctx.tenantId } })).timezone);
-      const orders = await tx.order.findMany({ where: { tenantId: ctx.tenantId, serviceDate: new Date(day) }, include: { payments: true } });
+      const orders = await tx.order.findMany({ where: { tenantId: ctx.tenantId, serviceDate: new Date(day), ...(ctx.branchId ? { branchId: ctx.branchId } : {}) }, include: { payments: true } });
       const paid = orders.filter((o) => o.paymentStatus === 'PAID');
       const payments = orders.flatMap((o) => o.payments);
       const byMethod = Object.fromEntries(['CASH', 'UPI', 'CARD'].map((m) => [m, payments.filter((p) => p.method === m && !p.refundedAt).reduce((s, p) => s + p.amountPaise, 0)]));

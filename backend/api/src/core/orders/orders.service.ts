@@ -6,6 +6,7 @@ import { httpError } from '../../common/http';
 import { EventDispatcher } from '../../integration-engine/event-dispatcher.service';
 import { OutboxService } from '../../integration-engine/outbox.service';
 import { PrismaService, Tx } from '../../prisma/prisma.service';
+import { applyOverride, branchOverrides } from '../menu/branch-pricing';
 import { totals } from './pricing';
 
 export interface CartLine {
@@ -20,6 +21,8 @@ export interface CreateOrderInput {
   type: OrderType;
   source: OrderSource;
   tableId?: string | null;
+  /** Branch taking the order (X-Xeva-Branch, or chosen by the guest). A table's own branch wins. */
+  branchId?: string | null;
   lines: CartLine[];
   customerName?: string;
   customerPhone?: string;
@@ -91,13 +94,16 @@ export class OrdersService implements OnModuleInit {
     if (inst?.status !== 'ACTIVE') throw httpError(HttpStatus.FORBIDDEN, 'MODULE_NOT_ACTIVE', `The ${moduleId} product is not active for this restaurant`);
   }
 
-  /** Server-side pricing from the live menu. Client prices are never trusted. */
-  async price(tx: Tx, tenantId: string, lines: CartLine[]) {
+  /** Server-side pricing from the live menu (with the branch's own prices). Client prices are never trusted. */
+  async price(tx: Tx, tenantId: string, lines: CartLine[], branchId?: string | null) {
     const ids = [...new Set(lines.map((l) => l.menuItemId))];
-    const items = await tx.menuItem.findMany({
-      where: { id: { in: ids }, tenantId, deletedAt: null },
-      include: { variants: true, addons: true, category: true },
-    });
+    const overrides = await branchOverrides(tx, tenantId, branchId);
+    const items = (
+      await tx.menuItem.findMany({
+        where: { id: { in: ids }, tenantId, deletedAt: null },
+        include: { variants: true, addons: true, category: true },
+      })
+    ).map((i) => applyOverride(i, overrides.get(i.id)));
     return lines.map((l) => {
       const item = items.find((i) => i.id === l.menuItemId);
       if (!item || !item.isAvailable || !item.category.isActive) {
@@ -137,12 +143,13 @@ export class OrdersService implements OnModuleInit {
     const table = input.tableId ? await tx.diningTable.findFirst({ where: { id: input.tableId, tenantId: scope.tenantId, isActive: true } }) : null;
     if (input.tableId && !table) throw httpError(HttpStatus.BAD_REQUEST, 'INVALID_TABLE', 'Table not found');
 
-    const priced = await this.price(tx, scope.tenantId, input.lines);
+    const branchId = table?.branchId ?? input.branchId ?? null;
+    const priced = await this.price(tx, scope.tenantId, input.lines, branchId);
     const number = await nextNumber(tx, scope.tenantId, 'order', today);
     const order = await tx.order.create({
       data: {
         tenantId: scope.tenantId,
-        branchId: table?.branchId ?? null,
+        branchId,
         serviceDate: new Date(today),
         number,
         label: `#${number}`,

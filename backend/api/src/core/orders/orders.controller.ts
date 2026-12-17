@@ -51,6 +51,7 @@ export class OrdersController {
       tx.order.findMany({
         where: {
           tenantId: ctx.tenantId,
+          ...(ctx.branchId ? { branchId: ctx.branchId } : {}),
           ...(q.view === 'active' ? { status: { in: [...ACTIVE] } } : {}),
           ...(q.view === 'today' ? { serviceDate: new Date(localDate(tenant.timezone)) } : {}),
         },
@@ -79,7 +80,7 @@ export class OrdersController {
     const tenant = await this.prisma.tenant.findUniqueOrThrow({ where: { id: ctx.tenantId }, select: { timezone: true } });
     return this.prisma.withTenant(ctx, async (tx) => {
       await this.orders.requireModule(tx, ctx.tenantId, SOURCE_MODULE[input.source]);
-      return this.orders.create(tx, ctx, input, localDate(tenant.timezone));
+      return this.orders.create(tx, ctx, { ...input, branchId: ctx.branchId }, localDate(tenant.timezone));
     });
   }
 

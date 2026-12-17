@@ -30,6 +30,7 @@ import { KitchenController, KitchenService } from './modules/kitchen/kitchen';
 import { PublicOrderController } from './modules/online-ordering/public-order';
 import { PosController } from './modules/pos/pos';
 import { WaiterController } from './modules/waiter/waiter';
+import { MultiBranchController } from './modules/multi-branch/multi-branch';
 
 /**
  * Modular monolith (spec 3): one deployable, with core services, the module registry and the
@@ -60,6 +61,7 @@ import { WaiterController } from './modules/waiter/waiter';
     WaiterController,
     PosController,
     PublicOrderController,
+    MultiBranchController,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

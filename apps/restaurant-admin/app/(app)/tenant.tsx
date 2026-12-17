@@ -19,8 +19,14 @@ interface NavItem {
   path: string;
 }
 
+export interface BranchInfo { id: string; code: string; name: string; city: string | null; state: string; isActive: boolean }
+
 interface TenantSession {
   tenant: TenantInfo;
+  /** Active branches, and the one the screens are scoped to (null = all branches / central). */
+  branches: BranchInfo[];
+  branchId: string | null;
+  setBranch: (id: string | null) => void;
   nav: NavItem[];
   /** Nav keys double as a cheap "may I see this?" check for page sections. */
   can: (navKey: string) => boolean;
@@ -32,6 +38,7 @@ interface TenantSession {
 
 const Ctx = createContext<TenantSession | null>(null);
 const KEY = 'xeva.restaurant.tenant';
+const BRANCH_KEY = 'xeva.restaurant.branch';
 
 export function useTenant() {
   const t = useContext(Ctx);
@@ -39,9 +46,9 @@ export function useTenant() {
   return t;
 }
 
-function readSelected() {
+function readSelected(key = KEY) {
   try {
-    return sessionStorage.getItem(KEY);
+    return sessionStorage.getItem(key);
   } catch {
     return null;
   }
@@ -50,6 +57,16 @@ function readSelected() {
 export function TenantProvider({ children, render }: { children: ReactNode; render: (t: TenantSession, content: ReactNode) => ReactNode }) {
   const { me, request } = useSession();
   const [tenantId, setTenantId] = useState<string | null>(null);
+  const [branchId, setBranchId] = useState<string | null>(() => (typeof window === 'undefined' ? null : readSelected(BRANCH_KEY)));
+  const setBranch = (id: string | null) => {
+    try {
+      if (id) sessionStorage.setItem(BRANCH_KEY, id);
+      else sessionStorage.removeItem(BRANCH_KEY);
+    } catch {
+      /* ignore */
+    }
+    setBranchId(id);
+  };
 
   useEffect(() => {
     if (!me) return;
@@ -67,6 +84,7 @@ export function TenantProvider({ children, render }: { children: ReactNode; rend
       /* ignore */
     }
     setTenantId(m?.tenantId ?? null);
+    setBranch(null);
   };
 
   const loaded = useLoad(
@@ -76,7 +94,10 @@ export function TenantProvider({ children, render }: { children: ReactNode; rend
         request<TenantInfo>(`/tenants/${tenantId}`, { tenantId }),
         request<NavItem[]>('/me/navigation', { tenantId }),
       ]);
-      return { tenant, nav };
+      const branches = nav.some((n) => n.key === 'branches')
+        ? (await request<BranchInfo[]>(`/tenants/${tenantId}/branches`, { tenantId })).filter((b) => b.isActive)
+        : [];
+      return { tenant, nav, branches };
     },
     [tenantId, request],
   );
@@ -113,13 +134,17 @@ export function TenantProvider({ children, render }: { children: ReactNode; rend
   }
   if (!loaded.data) return <Loading />;
 
-  const { tenant, nav } = loaded.data;
+  const { tenant, nav, branches } = loaded.data;
   const keys = new Set(nav.map((n) => n.key));
+  const branch = branches.some((b) => b.id === branchId) ? branchId : null;
   const session: TenantSession = {
     tenant,
     nav,
+    branches,
+    branchId: branch,
+    setBranch,
     can: (k) => keys.has(k),
-    call: (path, opts) => request(path, { ...opts, tenantId }),
+    call: (path, opts) => request(path, { ...opts, tenantId, branchId: branch }),
     reloadTenant: loaded.reload,
     switchTenant: () => choose(null),
   };
@@ -141,5 +166,25 @@ function Centered({ children }: { children: ReactNode }) {
     <main className="flex min-h-screen items-center justify-center bg-stone-50 px-4">
       <div className="w-full max-w-sm rounded-lg border border-stone-200 bg-white p-6 text-sm text-stone-700">{children}</div>
     </main>
+  );
+}
+
+/** Header control: which branch the screens show (orders, POS, menu prices, finance). */
+export function BranchSwitcher() {
+  const { branches, branchId, setBranch } = useTenant();
+  if (branches.length < 2) return null;
+  return (
+    <label className="mb-2 block text-xs text-stone-500">
+      Branch
+      <select
+        aria-label="Branch"
+        className="mt-1 block w-full rounded-md border border-stone-300 bg-white px-2 py-1 text-sm text-stone-800"
+        value={branchId ?? ''}
+        onChange={(e) => setBranch(e.target.value || null)}
+      >
+        <option value="">All branches</option>
+        {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+      </select>
+    </label>
   );
 }

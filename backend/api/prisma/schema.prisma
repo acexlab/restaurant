@@ -571,26 +571,27 @@ model MenuCategory {
 }
 
 model MenuItem {
-  id          String        @id @default(uuid()) @db.Uuid
-  tenantId    String        @db.Uuid
-  categoryId  String        @db.Uuid
-  name        String
-  nameMl      String?
-  description String?
+  id              String                   @id @default(uuid()) @db.Uuid
+  tenantId        String                   @db.Uuid
+  categoryId      String                   @db.Uuid
+  name            String
+  nameMl          String?
+  description     String?
   /// Price before GST, in paise.
-  pricePaise  Int
+  pricePaise      Int
   /// GST rate in basis points (500 = 5%).
-  taxRateBps  Int           @default(500)
-  isVeg       Boolean       @default(true)
-  isAvailable Boolean       @default(true)
-  imageUrl    String?
-  sortOrder   Int           @default(0)
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
-  deletedAt   DateTime?
-  category    MenuCategory  @relation(fields: [categoryId], references: [id])
-  variants    MenuVariant[]
-  addons      MenuAddon[]
+  taxRateBps      Int                      @default(500)
+  isVeg           Boolean                  @default(true)
+  isAvailable     Boolean                  @default(true)
+  imageUrl        String?
+  sortOrder       Int                      @default(0)
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+  deletedAt       DateTime?
+  category        MenuCategory             @relation(fields: [categoryId], references: [id])
+  variants        MenuVariant[]
+  addons          MenuAddon[]
+  branchOverrides MenuItemBranchOverride[]
 
   @@index([tenantId, categoryId])
   @@map("menu_items")
@@ -708,20 +709,20 @@ model Order {
 }
 
 model OrderItem {
-  id             String   @id @default(uuid()) @db.Uuid
-  tenantId       String   @db.Uuid
-  orderId        String   @db.Uuid
-  menuItemId     String   @db.Uuid
+  id             String  @id @default(uuid()) @db.Uuid
+  tenantId       String  @db.Uuid
+  orderId        String  @db.Uuid
+  menuItemId     String  @db.Uuid
   /// Snapshots: later menu edits never change a placed order.
   name           String
   variantName    String?
-  addons         Json     @default("[]")
+  addons         Json    @default("[]")
   unitPricePaise Int
   quantity       Int
   taxRateBps     Int
   lineTotalPaise Int
   notes          String?
-  order          Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order          Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
   @@index([orderId])
   @@map("order_items")
@@ -753,18 +754,18 @@ enum TicketStatus {
 
 /// Kitchen module's own copy of what to cook. Created from order.created or manually.
 model KitchenTicket {
-  id         String       @id @default(uuid()) @db.Uuid
-  tenantId   String       @db.Uuid
-  orderId    String?      @db.Uuid
-  label      String
-  tableCode  String?
-  orderType  String?
-  items      Json
-  status     TicketStatus @default(NEW)
-  createdAt  DateTime     @default(now())
-  startedAt  DateTime?
-  readyAt    DateTime?
-  updatedAt  DateTime     @updatedAt
+  id        String       @id @default(uuid()) @db.Uuid
+  tenantId  String       @db.Uuid
+  orderId   String?      @db.Uuid
+  label     String
+  tableCode String?
+  orderType String?
+  items     Json
+  status    TicketStatus @default(NEW)
+  createdAt DateTime     @default(now())
+  startedAt DateTime?
+  readyAt   DateTime?
+  updatedAt DateTime     @updatedAt
 
   @@unique([tenantId, orderId])
   @@index([tenantId, status])
@@ -788,4 +789,26 @@ model ServiceRequest {
 
   @@index([tenantId, resolvedAt])
   @@map("service_requests")
+}
+
+// ───────────────────── Multi-branch (module: multi_branch) ─────────────────────
+
+/// One branch's change to a central menu item. A null field means "use the central menu value".
+model MenuItemBranchOverride {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @db.Uuid
+  branchId      String   @db.Uuid
+  menuItemId    String   @db.Uuid
+  /// Base price before GST, in paise.
+  pricePaise    Int?
+  isAvailable   Boolean?
+  /// { [variantId]: paise } replaces individual variant prices at this branch.
+  variantPrices Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  item          MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, menuItemId])
+  @@index([tenantId])
+  @@map("menu_item_branch_overrides")
 }
