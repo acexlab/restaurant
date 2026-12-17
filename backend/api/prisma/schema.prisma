@@ -652,6 +652,8 @@ enum OrderSource {
   DELIVERY
   SWIGGY
   ZOMATO
+  /// Customer's own takeaway order from the web (pickup at the counter).
+  ONLINE
 }
 
 enum OrderStatus {
@@ -696,6 +698,10 @@ model Order {
   notes            String?
   subtotalPaise    Int
   discountPaise    Int          @default(0)
+  /// Offer code that produced the discount, if any.
+  couponCode       String?
+  /// Takeaway pickup time chosen by the customer.
+  pickupAt         DateTime?
   taxPaise         Int
   /// Delivery charge (own delivery or aggregator), included in totalPaise; not part of the GST base.
   deliveryFeePaise Int          @default(0)
@@ -1118,4 +1124,37 @@ model CashUp {
 
   @@index([tenantId, date])
   @@map("cash_ups")
+}
+
+// ───────────────────── Offers (module: pos_billing, feature coupons) ─────────────────────
+
+enum CouponKind {
+  PERCENT
+  FLAT
+}
+
+model Coupon {
+  id               String     @id @default(uuid()) @db.Uuid
+  tenantId         String     @db.Uuid
+  /// Upper case, unique per restaurant, e.g. ONAM20.
+  code             String
+  description      String?
+  kind             CouponKind
+  /// Percent (1–100) for PERCENT, paise for FLAT.
+  value            Int
+  minOrderPaise    Int        @default(0)
+  /// Cap for percentage offers.
+  maxDiscountPaise Int?
+  validFrom        DateTime?  @db.Date
+  validTo          DateTime?  @db.Date
+  usageLimit       Int?
+  usedCount        Int        @default(0)
+  /// Offer it to customers ordering online, at the counter, or both.
+  online           Boolean    @default(true)
+  counter          Boolean    @default(true)
+  isActive         Boolean    @default(true)
+  createdAt        DateTime   @default(now())
+
+  @@unique([tenantId, code])
+  @@map("coupons")
 }

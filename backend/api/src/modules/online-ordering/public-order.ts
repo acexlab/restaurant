@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpStatus, Ip, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Ip, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { httpError, indianMobile, parse } from '../../common/http';
@@ -7,8 +7,10 @@ import { Public } from '../../core/identity/auth.guards';
 import { applyOverride, branchOverrides } from '../../core/menu/branch-pricing';
 import { CartLineSchema } from '../../core/orders/orders.controller';
 import { OrdersService } from '../../core/orders/orders.service';
+import { totals } from '../../core/orders/pricing';
 import { isFeatureEnabled } from '../../module-registry/module-registry.service';
 import { PrismaService, Tx } from '../../prisma/prisma.service';
+import { couponDiscount, redeemCoupon } from '../pos/offers';
 
 const OrderSchema = z.object({
   qrToken: z.string().min(8).max(64),
@@ -19,6 +21,19 @@ const OrderSchema = z.object({
   /** One per cart: a double tap or network retry returns the same order. */
   idempotencyKey: z.string().uuid(),
 });
+const TakeawaySchema = z.object({
+  /** Branch code when the restaurant has more than one outlet. */
+  branch: z.string().trim().max(10).optional(),
+  lines: z.array(CartLineSchema).min(1).max(50),
+  customerName: z.string().trim().min(1).max(80),
+  customerPhone: indianMobile,
+  /** Asked-for pickup time; empty means "as soon as it is ready". */
+  pickupAt: z.string().datetime().optional(),
+  notes: z.string().trim().max(300).optional(),
+  couponCode: z.string().trim().max(20).optional(),
+  idempotencyKey: z.string().uuid(),
+});
+const CouponCheckSchema = z.object({ code: z.string().trim().min(1).max(20), branch: z.string().trim().max(10).optional(), lines: z.array(CartLineSchema).min(1).max(50) });
 const RequestSchema = z.object({ type: z.enum(['WAITER', 'BILL', 'WATER']) });
 
 const MENU_MODULES = ['qr_menu', 'online_ordering'];
@@ -97,6 +112,71 @@ export class PublicOrderController {
     });
   }
 
+  /** Whether takeaway ordering is open, and which outlets take it. */
+  @Get('takeaway')
+  takeaway(@Param('slug') slug: string) {
+    return withPublicTenant(this.prisma, slug, MENU_MODULES, async (tx, tenant, { active }) => {
+      const enabled = active.has('online_ordering') && (await isFeatureEnabled(tx, tenant.id, 'online_ordering', 'takeaway'));
+      const branches = await tx.branch.findMany({ where: { tenantId: tenant.id, isActive: true, deletedAt: null }, select: { code: true, name: true }, orderBy: { createdAt: 'asc' } });
+      return { enabled, branches, offers: active.has('pos_billing') && (await isFeatureEnabled(tx, tenant.id, 'pos_billing', 'coupons')) };
+    });
+  }
+
+  /** Tries an offer code on the cart before ordering. Nothing is used up. */
+  @Post('coupons/check')
+  @HttpCode(HttpStatus.OK)
+  checkCoupon(@Param('slug') slug: string, @Ip() ip: string, @Body() body: unknown) {
+    const input = parse(CouponCheckSchema, body);
+    rateLimit(`coupon:${slug}:${ip}`, 20);
+    return withPublicTenant(this.prisma, slug, ['online_ordering'], async (tx, tenant, { today, active }) => {
+      if (!active.has('pos_billing')) throw httpError(HttpStatus.BAD_REQUEST, 'COUPON_INVALID', 'This offer code is not valid');
+      const branch = input.branch ? await this.branchByCode(tx, tenant.id, input.branch) : null;
+      const priced = await this.orders.price(tx, tenant.id, input.lines, branch?.id);
+      const { subtotalPaise } = totals(priced);
+      const { coupon, discountPaise } = await couponDiscount(tx, tenant.id, input.code, subtotalPaise, 'online', today);
+      return { code: coupon.code, description: coupon.description, subtotalPaise, discountPaise };
+    });
+  }
+
+  /** Customer's own takeaway order, paid at pickup. */
+  @Post('takeaway-orders')
+  placeTakeaway(@Param('slug') slug: string, @Ip() ip: string, @Body() body: unknown) {
+    const input = parse(TakeawaySchema, body);
+    rateLimit(`order:${slug}:${ip}`, 10);
+    return withPublicTenant(this.prisma, slug, ['online_ordering'], async (tx, tenant, { today, active }) => {
+      if (!(await isFeatureEnabled(tx, tenant.id, 'online_ordering', 'takeaway'))) {
+        throw httpError(HttpStatus.FORBIDDEN, 'FEATURE_DISABLED', 'Takeaway ordering is switched off. Please call the restaurant.');
+      }
+      const existing = await tx.order.findUnique({ where: { tenantId_idempotencyKey: { tenantId: tenant.id, idempotencyKey: input.idempotencyKey } } });
+      if (existing) return { orderId: existing.id, label: existing.label, totalPaise: existing.totalPaise };
+      const pickupAt = input.pickupAt ? new Date(input.pickupAt) : undefined;
+      if (pickupAt && (+pickupAt < Date.now() - 5 * 60_000 || +pickupAt > Date.now() + 24 * 3600_000)) {
+        throw httpError(HttpStatus.BAD_REQUEST, 'INVALID_PICKUP', 'Choose a pickup time within the next 24 hours');
+      }
+      const branch = input.branch ? await this.branchByCode(tx, tenant.id, input.branch) : null;
+      const priced = await this.orders.price(tx, tenant.id, input.lines, branch?.id);
+      let discountPaise = 0;
+      let couponCode: string | undefined;
+      if (input.couponCode) {
+        if (!active.has('pos_billing')) throw httpError(HttpStatus.BAD_REQUEST, 'COUPON_INVALID', 'This offer code is not valid');
+        const r = await couponDiscount(tx, tenant.id, input.couponCode, totals(priced).subtotalPaise, 'online', today);
+        await redeemCoupon(tx, r.coupon);
+        discountPaise = r.discountPaise;
+        couponCode = r.coupon.code;
+      }
+      const order = await this.orders.create(
+        tx,
+        { tenantId: tenant.id, correlationId: randomUUID() },
+        {
+          type: 'TAKEAWAY', source: 'ONLINE', branchId: branch?.id, lines: input.lines, priced, discountPaise, couponCode, pickupAt,
+          customerName: input.customerName, customerPhone: input.customerPhone, notes: input.notes, idempotencyKey: input.idempotencyKey,
+        },
+        today,
+      );
+      return { orderId: order.id, label: order.label, totalPaise: order.totalPaise };
+    });
+  }
+
   /** The guest's own order. Never includes phone numbers or staff details. */
   @Get('orders/:orderId')
   track(@Param('slug') slug: string, @Param('orderId', ParseUUIDPipe) orderId: string) {
@@ -108,6 +188,9 @@ export class PublicOrderController {
         status: o.status,
         paymentStatus: o.paymentStatus,
         tableCode: o.tableCode,
+        type: o.type,
+        pickupAt: o.pickupAt,
+        couponCode: o.couponCode,
         createdAt: o.createdAt,
         items: o.items.map((i) => ({ name: i.name, variantName: i.variantName, addons: i.addons, quantity: i.quantity, lineTotalPaise: i.lineTotalPaise })),
         subtotalPaise: o.subtotalPaise,

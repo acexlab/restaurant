@@ -34,6 +34,7 @@ export default function PosScreen() {
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [pay, setPay] = useState({ method: 'CASH', amount: '', reference: '' });
   const [discount, setDiscount] = useState('');
+  const [code, setCode] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   usePolling(bills.reload, 6000);
 
@@ -65,6 +66,16 @@ export default function PosScreen() {
     void action.run(async () => {
       await call(`/pos/orders/${bill.id}/discount`, { method: 'POST', body: { discountPaise: rupees(discount || '0'), reason } });
       setDiscount('');
+      refresh();
+    });
+  };
+
+  const applyCoupon = (e: FormEvent) => {
+    e.preventDefault();
+    if (!bill || !code.trim()) return;
+    void action.run(async () => {
+      await call(`/offers/orders/${bill.id}/apply`, { method: 'POST', body: { code: code.trim() } });
+      setCode('');
       refresh();
     });
   };
@@ -107,7 +118,7 @@ export default function PosScreen() {
               </tbody>
               <tfoot className="text-stone-600">
                 <tr><td className="pt-3">Subtotal</td><td className="pt-3 text-right tabular-nums">{formatPaise(bill.subtotalPaise)}</td></tr>
-                {bill.discountPaise > 0 && <tr><td>Discount</td><td className="text-right tabular-nums">−{formatPaise(bill.discountPaise)}</td></tr>}
+                {bill.discountPaise > 0 && <tr><td>Discount{bill.couponCode ? ` (${bill.couponCode})` : ''}</td><td className="text-right tabular-nums">−{formatPaise(bill.discountPaise)}</td></tr>}
                 <tr><td>GST</td><td className="text-right tabular-nums">{formatPaise(bill.taxPaise)}</td></tr>
                 <tr className="text-base font-semibold text-stone-900"><td className="pt-1">Total</td><td className="pt-1 text-right tabular-nums">{formatPaise(bill.totalPaise)}</td></tr>
                 {paid(bill) > 0 && <tr><td>Paid so far</td><td className="text-right tabular-nums">{formatPaise(paid(bill))}</td></tr>}
@@ -134,6 +145,12 @@ export default function PosScreen() {
               <form onSubmit={applyDiscount} className="mt-3 flex items-end gap-2">
                 <Field label="Discount ₹"><Input type="number" min={0} step="0.01" value={discount} onChange={(e) => setDiscount(e.target.value)} /></Field>
                 <Button type="submit" variant="secondary" disabled={action.busy}>Apply</Button>
+              </form>
+            )}
+            {paid(bill) === 0 && !bill.couponCode && (
+              <form onSubmit={applyCoupon} className="mt-2 flex items-end gap-2">
+                <Field label="Offer code"><Input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} /></Field>
+                <Button type="submit" variant="secondary" disabled={action.busy || !code.trim()}>Apply code</Button>
               </form>
             )}
           </Card>

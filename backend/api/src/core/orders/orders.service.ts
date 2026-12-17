@@ -30,6 +30,8 @@ export interface CreateOrderInput {
   idempotencyKey?: string;
   deliveryFeePaise?: number;
   discountPaise?: number;
+  couponCode?: string;
+  pickupAt?: Date;
   /** Lines priced elsewhere (aggregator orders carry the partner's prices). Skips menu pricing. */
   priced?: PricedOrderLine[];
 }
@@ -60,6 +62,7 @@ export const SOURCE_MODULE: Record<OrderSource, string> = {
   DELIVERY: 'delivery',
   SWIGGY: 'delivery',
   ZOMATO: 'delivery',
+  ONLINE: 'online_ordering',
 };
 
 const NEXT: Record<OrderStatus, OrderStatus[]> = {
@@ -184,6 +187,8 @@ export class OrdersService implements OnModuleInit {
         customerPhone: input.customerPhone,
         notes: input.notes,
         ...totals(priced, input.discountPaise ?? 0, input.deliveryFeePaise ?? 0),
+        couponCode: input.couponCode,
+        pickupAt: input.pickupAt,
         idempotencyKey: input.idempotencyKey,
         placedById: scope.userId,
         history: [{ status: 'PLACED', at: new Date().toISOString(), by: scope.userId ?? 'customer' }],

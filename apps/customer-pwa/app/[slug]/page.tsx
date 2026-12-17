@@ -13,6 +13,7 @@ export default function RestaurantHome() {
   const { restaurant, error, style } = useRestaurant(slug);
   // 404 here just means Digital Token is not active: the page still shows the restaurant.
   const queues = useLoad(() => publicApi<PublicQueue[]>(slug, '/queues').catch(() => []), [slug]);
+  const takeaway = useLoad(() => publicApi<{ enabled: boolean }>(slug, '/takeaway').catch(() => ({ enabled: false })), [slug]);
 
   if (error) {
     return (
@@ -31,6 +32,11 @@ export default function RestaurantHome() {
       <Link href={`/${slug}/menu`} className="mt-6 flex min-h-11 items-center justify-center rounded-md border border-stone-300 bg-white font-medium text-stone-800 hover:bg-stone-50">
         View menu
       </Link>
+      {takeaway.data?.enabled && (
+        <Link href={`/${slug}/takeaway`} className="mt-3 flex min-h-11 items-center justify-center rounded-md bg-[var(--brand)] font-medium text-white hover:bg-[var(--brand-strong)]">
+          Order takeaway
+        </Link>
+      )}
 
       <section className="mt-6 space-y-3">
         {queues.data?.map((q) => (

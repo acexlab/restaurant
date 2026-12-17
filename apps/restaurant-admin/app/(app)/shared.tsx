@@ -31,6 +31,8 @@ export interface Order {
   label: string;
   type: 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';
   deliveryFeePaise?: number;
+  couponCode?: string | null;
+  pickupAt?: string | null;
   source: string;
   status: string;
   paymentStatus: string;

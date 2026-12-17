@@ -36,6 +36,7 @@ import { DeliveryService } from './modules/delivery/delivery.service';
 import { ProcurementController } from './modules/procurement/procurement';
 import { StaffController } from './modules/staff/staff';
 import { FinanceController } from './modules/finance/finance';
+import { OffersController } from './modules/pos/offers';
 
 /**
  * Modular monolith (spec 3): one deployable, with core services, the module registry and the
@@ -72,6 +73,7 @@ import { FinanceController } from './modules/finance/finance';
     ProcurementController,
     StaffController,
     FinanceController,
+    OffersController,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

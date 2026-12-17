@@ -44,7 +44,7 @@ export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
     permissions: ['tenant.view', 'branches.view', 'employees.view', 'modules.view', 'integrations.view', 'audit.view',
       'orders.view', 'orders.modify', 'orders.cancel', 'menu.view', 'menu.modify', 'tokens.view', 'tokens.manage',
       'kitchen.view', 'pos.view', 'analytics.view', 'reports.branches', 'delivery.view', 'delivery.manage',
-      'staff.attendance.view', 'staff.attendance.modify', 'procurement.view', 'finance.view'],
+      'staff.attendance.view', 'staff.attendance.modify', 'procurement.view', 'finance.view', 'offers.manage'],
   },
   {
     key: 'branch_manager',
@@ -59,7 +59,7 @@ export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
   { key: 'waiter', name: 'Waiter', permissions: ['orders.view', 'orders.create', 'orders.modify', 'menu.view', 'waiter.view', 'waiter.manage', 'tables.view'] },
   { key: 'storekeeper', name: 'Storekeeper', permissions: ['inventory.view', 'inventory.manage', 'procurement.view', 'procurement.manage'] },
   { key: 'accountant', name: 'Accountant', permissions: ['finance.view', 'finance.manage', 'analytics.view', 'reports.branches', 'pos.view', 'procurement.view'] },
-  { key: 'marketing_manager', name: 'Marketing Manager', permissions: ['customers.view', 'marketing.view', 'marketing.manage'] },
+  { key: 'marketing_manager', name: 'Marketing Manager', permissions: ['customers.view', 'marketing.view', 'marketing.manage', 'pos.view', 'offers.manage'] },
 ];
 
 export function hasPermission(granted: Iterable<string>, required: string): boolean {

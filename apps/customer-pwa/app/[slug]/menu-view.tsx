@@ -9,6 +9,9 @@ interface Option { id: string; name: string; pricePaise: number }
 interface Item { id: string; name: string; nameMl: string | null; description: string | null; pricePaise: number; isVeg: boolean; isAvailable: boolean; variants: Option[]; addons: Option[] }
 interface Category { id: string; name: string; nameMl: string | null; items: Item[] }
 interface TableInfo { tableCode: string; canOrder: boolean; canCallWaiter: boolean }
+interface TakeawayInfo { enabled: boolean; offers: boolean; branches: { code: string; name: string }[] }
+interface Offer { code: string; description: string | null; discountPaise: number }
+const PICKUP = [['', 'As soon as it is ready'], ['30', 'In 30 minutes'], ['60', 'In 1 hour'], ['120', 'In 2 hours']];
 interface Line { key: string; item: Item; variant?: Option; addons: Option[]; quantity: number }
 
 const unit = (l: Line) => (l.variant?.pricePaise ?? l.item.pricePaise) + l.addons.reduce((s, a) => s + a.pricePaise, 0);
@@ -22,17 +25,21 @@ function VegMark({ veg }: { veg: boolean }) {
   );
 }
 
-/** Menu for guests. With a table QR token it also takes orders and service requests. */
-export function MenuView({ slug, qrToken }: { slug: string; qrToken?: string }) {
+/** Menu for guests. With a table QR token it also takes orders and service requests; in takeaway mode, pickup orders. */
+export function MenuView({ slug, qrToken, takeaway, branch: askedBranch }: { slug: string; qrToken?: string; takeaway?: boolean; branch?: string }) {
   const router = useRouter();
   const { restaurant, style } = useRestaurant(slug);
+  const [branch, setBranch] = useState(askedBranch ?? '');
   const data = useLoad(async () => {
-    const [menu, table] = await Promise.all([
-      publicApi<Category[]>(slug, '/menu'),
+    const [info, table] = await Promise.all([
+      takeaway ? publicApi<TakeawayInfo>(slug, '/takeaway') : Promise.resolve(null),
       qrToken ? publicApi<TableInfo>(slug, `/tables/${encodeURIComponent(qrToken)}`) : Promise.resolve(null),
     ]);
-    return { menu: menu.filter((c) => c.items.length), table };
-  }, [slug, qrToken]);
+    // A takeaway order goes to one outlet: the one asked for, or the only one.
+    const outlet = branch || (info?.branches.length === 1 ? info.branches[0].code : '');
+    const menu = await publicApi<Category[]>(slug, outlet ? `/menu?branch=${encodeURIComponent(outlet)}` : '/menu');
+    return { menu: menu.filter((c) => c.items.length), table, info, outlet };
+  }, [slug, qrToken, takeaway, branch]);
   const action = useAction();
   const [cart, setCart] = useState<Line[]>([]);
   const [picking, setPicking] = useState<{ item: Item; variant?: Option; addons: Option[] } | null>(null);
@@ -40,13 +47,17 @@ export function MenuView({ slug, qrToken }: { slug: string; qrToken?: string }) 
   const [notes, setNotes] = useState('');
   const [key, setKey] = useState(() => crypto.randomUUID());
   const [toast, setToast] = useState<string | null>(null);
+  const [guest, setGuest] = useState({ name: '', phone: '', pickup: '', code: '' });
+  const [offer, setOffer] = useState<Offer | null>(null);
 
   // Keep the last item on screen while its sheet slides away.
   const lastPick = useRef(picking);
   if (picking) lastPick.current = picking;
   const shown = picking ?? lastPick.current;
 
-  const canOrder = !!data.data?.table?.canOrder;
+  const info = data.data?.info;
+  const needsBranch = !!takeaway && !!info && info.branches.length > 1 && !data.data?.outlet;
+  const canOrder = takeaway ? !!info?.enabled && !needsBranch : !!data.data?.table?.canOrder;
   const count = cart.reduce((s, l) => s + l.quantity, 0);
   const total = useMemo(() => cart.reduce((s, l) => s + unit(l) * l.quantity, 0), [cart]);
 
@@ -54,19 +65,26 @@ export function MenuView({ slug, qrToken }: { slug: string; qrToken?: string }) 
     const k = [item.id, variant?.id, ...addons.map((a) => a.id).sort()].join('|');
     setCart((c) => (c.some((l) => l.key === k) ? c.map((l) => (l.key === k ? { ...l, quantity: l.quantity + 1 } : l)) : [...c, { key: k, item, variant, addons, quantity: 1 }]));
     setPicking(null);
+    setOffer(null);
   };
-  const qty = (k: string, d: number) => setCart((c) => c.map((l) => (l.key === k ? { ...l, quantity: l.quantity + d } : l)).filter((l) => l.quantity > 0));
+  const qty = (k: string, d: number) => (setOffer(null), setCart((c) => c.map((l) => (l.key === k ? { ...l, quantity: l.quantity + d } : l)).filter((l) => l.quantity > 0)));
+  const lines = () => cart.map((l) => ({ menuItemId: l.item.id, variantId: l.variant?.id, addonIds: l.addons.map((a) => a.id), quantity: l.quantity }));
+  const checkOffer = () =>
+    action.run(async () => {
+      setOffer(await publicApi<Offer>(slug, '/coupons/check', { method: 'POST', body: { code: guest.code, branch: data.data?.outlet || undefined, lines: lines() } }));
+    });
 
   const place = () =>
     action.run(async () => {
-      const { orderId } = await publicApi<{ orderId: string }>(slug, '/orders', {
+      const { orderId } = await publicApi<{ orderId: string }>(slug, takeaway ? '/takeaway-orders' : '/orders', {
         method: 'POST',
-        body: {
-          qrToken,
-          idempotencyKey: key,
-          notes: notes.trim() || undefined,
-          lines: cart.map((l) => ({ menuItemId: l.item.id, variantId: l.variant?.id, addonIds: l.addons.map((a) => a.id), quantity: l.quantity })),
-        },
+        body: takeaway
+          ? {
+              idempotencyKey: key, branch: data.data?.outlet || undefined, lines: lines(), notes: notes.trim() || undefined,
+              customerName: guest.name.trim(), customerPhone: guest.phone.trim(), couponCode: offer?.code,
+              pickupAt: guest.pickup ? new Date(Date.now() + Number(guest.pickup) * 60_000).toISOString() : undefined,
+            }
+          : { qrToken, idempotencyKey: key, notes: notes.trim() || undefined, lines: lines() },
       });
       setCart([]);
       setKey(crypto.randomUUID());
@@ -85,7 +103,19 @@ export function MenuView({ slug, qrToken }: { slug: string; qrToken?: string }) 
     <main style={style} className="mx-auto min-h-screen max-w-md pb-28">
       <header className="material edge-fade sticky top-0 z-10 px-4 py-3">
         <h1 className="text-lg font-semibold text-stone-900">{restaurant?.name ?? ' '}</h1>
-        <p className="text-sm text-stone-500">{data.data?.table ? `Table ${data.data.table.tableCode}` : 'Menu'}{data.data?.table && !canOrder ? ' · please order with our staff' : ''}</p>
+        <p className="text-sm text-stone-500">
+          {takeaway ? (info && !info.enabled ? 'Takeaway orders are closed right now' : 'Takeaway · order now, pay when you pick it up') : data.data?.table ? `Table ${data.data.table.tableCode}` : 'Menu'}
+          {data.data?.table && !canOrder ? ' · please order with our staff' : ''}
+        </p>
+        {needsBranch && (
+          <label className="mt-2 block text-sm">
+            <span className="text-stone-600">Pick up from</span>
+            <select className="mt-1 block min-h-11 w-full rounded-md border border-stone-300 bg-white px-3" value={branch} onChange={(e) => setBranch(e.target.value)}>
+              <option value="">Choose an outlet…</option>
+              {info!.branches.map((b) => <option key={b.code} value={b.code}>{b.name}</option>)}
+            </select>
+          </label>
+        )}
         {data.data?.menu && data.data.menu.length > 1 && (
           <nav aria-label="Categories" className="-mx-4 mt-2 flex gap-2 overflow-x-auto px-4">
             {data.data.menu.map((c) => (
@@ -189,9 +219,30 @@ export function MenuView({ slug, qrToken }: { slug: string; qrToken?: string }) 
               <span className="text-stone-600">Anything the kitchen should know?</span>
               <Input className="mt-1" maxLength={300} placeholder="Less spicy, no onion…" value={notes} onChange={(e) => setNotes(e.target.value)} />
             </label>
+            {takeaway && (
+              <div className="mt-3 grid gap-2 text-sm">
+                <label><span className="text-stone-600">Your name</span><Input className="mt-1" autoComplete="name" value={guest.name} onChange={(e) => setGuest({ ...guest, name: e.target.value })} /></label>
+                <label><span className="text-stone-600">Mobile number</span><Input className="mt-1" inputMode="tel" autoComplete="tel" value={guest.phone} onChange={(e) => setGuest({ ...guest, phone: e.target.value })} /></label>
+                <label>
+                  <span className="text-stone-600">Pickup</span>
+                  <select className="mt-1 block min-h-11 w-full rounded-md border border-stone-300 bg-white px-3" value={guest.pickup} onChange={(e) => setGuest({ ...guest, pickup: e.target.value })}>
+                    {PICKUP.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                </label>
+                {info?.offers && (
+                  <div className="flex items-end gap-2">
+                    <label className="flex-1"><span className="text-stone-600">Offer code</span><Input className="mt-1" value={guest.code} onChange={(e) => (setOffer(null), setGuest({ ...guest, code: e.target.value.toUpperCase() }))} /></label>
+                    <Button variant="secondary" className="min-h-11" disabled={action.busy || !guest.code.trim() || !cart.length} onClick={checkOffer}>Apply</Button>
+                  </div>
+                )}
+              </div>
+            )}
             <p className="mt-3 flex justify-between text-sm"><span>Items</span><span className="tabular-nums">{formatPaise(total)}</span></p>
+            {offer && <p className="flex justify-between text-sm text-emerald-800"><span>Offer {offer.code}</span><span className="tabular-nums">−{formatPaise(offer.discountPaise)}</span></p>}
             <p className="text-xs text-stone-500">GST is added on your bill.</p>
-            <Button className="mt-4 min-h-12 w-full text-base" disabled={action.busy || cart.length === 0} onClick={place}>{action.busy ? 'Sending…' : 'Send order to kitchen'}</Button>
+            <Button className="mt-4 min-h-12 w-full text-base" disabled={action.busy || cart.length === 0 || (!!takeaway && (!guest.name.trim() || !guest.phone.trim()))} onClick={place}>
+              {action.busy ? 'Sending…' : takeaway ? 'Place takeaway order' : 'Send order to kitchen'}
+            </Button>
           </div>
       </Sheet>
 
