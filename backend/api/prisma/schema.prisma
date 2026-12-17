@@ -641,12 +641,17 @@ model DiningTable {
 enum OrderType {
   DINE_IN
   TAKEAWAY
+  DELIVERY
 }
 
 enum OrderSource {
   QR
   WAITER
   POS
+  /// Own delivery order taken by staff (phone / WhatsApp).
+  DELIVERY
+  SWIGGY
+  ZOMATO
 }
 
 enum OrderStatus {
@@ -669,38 +674,42 @@ enum PaymentMethod {
   CASH
   UPI
   CARD
+  /// Collected by an aggregator (Swiggy / Zomato) and settled to the restaurant later.
+  ONLINE
 }
 
 model Order {
-  id             String       @id @default(uuid()) @db.Uuid
-  tenantId       String       @db.Uuid
-  branchId       String?      @db.Uuid
-  serviceDate    DateTime     @db.Date
-  number         Int
-  label          String
-  type           OrderType    @default(DINE_IN)
-  source         OrderSource
-  status         OrderStatus  @default(PLACED)
-  paymentStatus  PaymentState @default(UNPAID)
-  tableId        String?      @db.Uuid
-  tableCode      String?
-  customerName   String?
-  customerPhone  String?
-  notes          String?
-  subtotalPaise  Int
-  discountPaise  Int          @default(0)
-  taxPaise       Int
-  totalPaise     Int
-  invoiceNumber  String?
+  id               String       @id @default(uuid()) @db.Uuid
+  tenantId         String       @db.Uuid
+  branchId         String?      @db.Uuid
+  serviceDate      DateTime     @db.Date
+  number           Int
+  label            String
+  type             OrderType    @default(DINE_IN)
+  source           OrderSource
+  status           OrderStatus  @default(PLACED)
+  paymentStatus    PaymentState @default(UNPAID)
+  tableId          String?      @db.Uuid
+  tableCode        String?
+  customerName     String?
+  customerPhone    String?
+  notes            String?
+  subtotalPaise    Int
+  discountPaise    Int          @default(0)
+  taxPaise         Int
+  /// Delivery charge (own delivery or aggregator), included in totalPaise; not part of the GST base.
+  deliveryFeePaise Int          @default(0)
+  totalPaise       Int
+  invoiceNumber    String?
   /// Client-supplied key: retrying the same submit never creates a second order.
-  idempotencyKey String?
+  idempotencyKey   String?
   /// Append-only list of { status, at, by }.
-  history        Json         @default("[]")
-  placedById     String?      @db.Uuid
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
-  items          OrderItem[]
-  payments       Payment[]
+  history          Json         @default("[]")
+  placedById       String?      @db.Uuid
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  items            OrderItem[]
+  payments         Payment[]
 
   @@unique([tenantId, idempotencyKey])
   @@unique([tenantId, serviceDate, number])
@@ -712,7 +721,8 @@ model OrderItem {
   id             String  @id @default(uuid()) @db.Uuid
   tenantId       String  @db.Uuid
   orderId        String  @db.Uuid
-  menuItemId     String  @db.Uuid
+  /// null for aggregator lines that match no menu item.
+  menuItemId     String? @db.Uuid
   /// Snapshots: later menu edits never change a placed order.
   name           String
   variantName    String?
@@ -811,4 +821,55 @@ model MenuItemBranchOverride {
   @@unique([branchId, menuItemId])
   @@index([tenantId])
   @@map("menu_item_branch_overrides")
+}
+
+// ───────────────────── Delivery (module: delivery) ─────────────────────
+
+enum DeliveryChannel {
+  OWN
+  SWIGGY
+  ZOMATO
+}
+
+enum DispatchStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  READY
+  ASSIGNED
+  PICKED_UP
+  DELIVERED
+  CANCELLED
+}
+
+/// The delivery side of an order: where it goes, who takes it, and the channel it came from.
+model Delivery {
+  id              String          @id @default(uuid()) @db.Uuid
+  tenantId        String          @db.Uuid
+  branchId        String?         @db.Uuid
+  orderId         String          @unique @db.Uuid
+  channel         DeliveryChannel
+  /// The aggregator's own order id (null for own delivery).
+  externalOrderId String?
+  status          DispatchStatus  @default(PENDING)
+  customerName    String?
+  customerPhone   String?
+  address         String?
+  riderName       String?
+  riderPhone      String?
+  /// Staff record of the rider, when the Staff module is used.
+  riderStaffId    String?         @db.Uuid
+  rejectReason    String?
+  /// Append-only log of status pushes to the partner: { status, at, sent, reason }.
+  partnerSync     Json            @default("[]")
+  rawPayload      Json?
+  assignedAt      DateTime?
+  pickedUpAt      DateTime?
+  deliveredAt     DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  @@unique([tenantId, channel, externalOrderId])
+  @@index([tenantId, status])
+  @@map("deliveries")
 }

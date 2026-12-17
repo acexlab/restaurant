@@ -29,7 +29,8 @@ export interface Payment { id: string; method: string; amountPaise: number; refe
 export interface Order {
   id: string;
   label: string;
-  type: 'DINE_IN' | 'TAKEAWAY';
+  type: 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';
+  deliveryFeePaise?: number;
   source: string;
   status: string;
   paymentStatus: string;

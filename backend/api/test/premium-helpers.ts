@@ -49,6 +49,8 @@ export async function premiumSetup(tag: string, modules: string[], opts: { integ
   return {
     app, db, dispatcher: app.get(EventDispatcher), tenantId, slug, token, http, staff,
     close: async () => {
+      // Leave no pending events behind: other suites' test consumers would receive them.
+      await app.get(EventDispatcher).drain();
       await db.$disconnect();
       await app.close();
     },

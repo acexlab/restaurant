@@ -108,7 +108,7 @@ export class MultiBranchController {
           by: ['branchId'],
           where: { tenantId: ctx.tenantId, paymentStatus: 'PAID', serviceDate: { gte: range.gte, lte: range.lte } },
           _count: { _all: true },
-          _sum: { subtotalPaise: true, discountPaise: true, taxPaise: true, totalPaise: true },
+          _sum: { subtotalPaise: true, discountPaise: true, taxPaise: true, totalPaise: true, deliveryFeePaise: true },
         }),
       ]);
       const row = (g: (typeof groups)[number] | undefined) => ({
@@ -117,6 +117,7 @@ export class MultiBranchController {
         discountsPaise: g?._sum.discountPaise ?? 0,
         netSalesPaise: (g?._sum.subtotalPaise ?? 0) - (g?._sum.discountPaise ?? 0),
         taxPaise: g?._sum.taxPaise ?? 0,
+        deliveryFeesPaise: g?._sum.deliveryFeePaise ?? 0,
         totalPaise: g?._sum.totalPaise ?? 0,
       });
       const rows = branches.map((b) => ({ branchId: b.id, code: b.code, name: b.name, ...row(groups.find((g) => g.branchId === b.id)) }));
@@ -127,7 +128,7 @@ export class MultiBranchController {
           for (const k of Object.keys(s) as (keyof typeof s)[]) s[k] += r[k];
           return s;
         },
-        { orders: 0, grossSalesPaise: 0, discountsPaise: 0, netSalesPaise: 0, taxPaise: 0, totalPaise: 0 },
+        { orders: 0, grossSalesPaise: 0, discountsPaise: 0, netSalesPaise: 0, taxPaise: 0, deliveryFeesPaise: 0, totalPaise: 0 },
       );
       return { from: range.from, to: range.to, branches: rows, combined };
     });

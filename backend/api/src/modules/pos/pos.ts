@@ -66,7 +66,7 @@ export class PosController {
         throw httpError(HttpStatus.CONFLICT, 'BILL_LOCKED', 'Discounts can only be applied before any payment');
       }
       if (input.discountPaise > order.subtotalPaise) throw httpError(HttpStatus.BAD_REQUEST, 'DISCOUNT_TOO_LARGE', 'Discount is more than the bill');
-      const t = totals(order.items, input.discountPaise);
+      const t = totals(order.items, input.discountPaise, order.deliveryFeePaise);
       const after = await tx.order.update({ where: { id }, data: t, include: { items: true, payments: true } });
       await this.audit.record(tx, ctx, {
         action: 'order.discounted',
@@ -157,6 +157,7 @@ export class PosController {
         items: order.items.map((i) => ({ name: i.name, variantName: i.variantName, addons: i.addons, quantity: i.quantity, unitPricePaise: i.unitPricePaise, lineTotalPaise: i.lineTotalPaise, taxRateBps: i.taxRateBps })),
         subtotalPaise: order.subtotalPaise,
         discountPaise: order.discountPaise,
+        deliveryFeePaise: order.deliveryFeePaise,
         cgstPaise: cgst,
         sgstPaise: order.taxPaise - cgst,
         totalPaise: order.totalPaise,
@@ -175,7 +176,7 @@ export class PosController {
       const orders = await tx.order.findMany({ where: { tenantId: ctx.tenantId, serviceDate: new Date(day), ...(ctx.branchId ? { branchId: ctx.branchId } : {}) }, include: { payments: true } });
       const paid = orders.filter((o) => o.paymentStatus === 'PAID');
       const payments = orders.flatMap((o) => o.payments);
-      const byMethod = Object.fromEntries(['CASH', 'UPI', 'CARD'].map((m) => [m, payments.filter((p) => p.method === m && !p.refundedAt).reduce((s, p) => s + p.amountPaise, 0)]));
+      const byMethod = Object.fromEntries(['CASH', 'UPI', 'CARD', 'ONLINE'].map((m) => [m, payments.filter((p) => p.method === m && !p.refundedAt).reduce((s, p) => s + p.amountPaise, 0)]));
       return {
         date: day,
         ordersTotal: orders.length,

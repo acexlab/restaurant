@@ -21,6 +21,7 @@ export const NAVIGATION: NavItem[] = [
   { key: 'tables', label: 'Tables & QR', path: '/tables', moduleId: ['table_management', 'qr_menu', 'online_ordering', 'waiter_management'], permission: 'tables.view' },
   { key: 'kitchen', label: 'Kitchen', path: '/kitchen', moduleId: 'kitchen_display', permission: 'kitchen.view' },
   { key: 'waiters', label: 'Waiter Management', path: '/waiters', moduleId: 'waiter_management', permission: 'waiter.view' },
+  { key: 'delivery', label: 'Delivery', path: '/delivery', moduleId: 'delivery', permission: 'delivery.view' },
   { key: 'pos', label: 'POS', path: '/pos', moduleId: 'pos_billing', permission: 'pos.view' },
   { key: 'customers', label: 'Customers', path: '/customers', moduleId: 'crm', permission: 'customers.view' },
   { key: 'marketing', label: 'Marketing', path: '/marketing', moduleId: 'marketing', permission: 'marketing.view' },

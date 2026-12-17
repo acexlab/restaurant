@@ -64,7 +64,7 @@ afterAll(async () => {
 describe('Pricing maths', () => {
   it('applies GST per line and scales it with a discount', () => {
     expect(totals([{ unitPricePaise: 25000, quantity: 2, taxRateBps: 500 }, { unitPricePaise: 7000, quantity: 1, taxRateBps: 500 }])).toEqual({
-      subtotalPaise: 57000, discountPaise: 0, taxPaise: 2850, totalPaise: 59850,
+      subtotalPaise: 57000, discountPaise: 0, taxPaise: 2850, deliveryFeePaise: 0, totalPaise: 59850,
     });
     expect(totals([{ unitPricePaise: 57000, quantity: 1, taxRateBps: 500 }], 7000)).toMatchObject({ taxPaise: 2500, totalPaise: 52500 });
     expect(totals([{ unitPricePaise: 100, quantity: 1, taxRateBps: 500 }], 999)).toMatchObject({ discountPaise: 100, totalPaise: 0 });

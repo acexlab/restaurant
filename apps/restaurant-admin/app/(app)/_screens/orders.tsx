@@ -53,7 +53,7 @@ export default function OrdersScreen() {
                 title={
                   <span className="flex flex-wrap items-center gap-2">
                     {o.label}
-                    <span className="font-normal text-stone-500">{o.tableCode ? `Table ${o.tableCode}` : o.type === 'TAKEAWAY' ? 'Takeaway' : 'Counter'}</span>
+                    <span className="font-normal text-stone-500">{o.tableCode ? `Table ${o.tableCode}` : o.type === 'TAKEAWAY' ? 'Takeaway' : o.type === 'DELIVERY' ? 'Delivery' : 'Counter'}</span>
                     <Badge>{o.status}</Badge>
                     {o.paymentStatus !== 'UNPAID' && <Badge>{o.paymentStatus}</Badge>}
                   </span>

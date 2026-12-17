@@ -28,6 +28,22 @@ export interface CreateOrderInput {
   customerPhone?: string;
   notes?: string;
   idempotencyKey?: string;
+  deliveryFeePaise?: number;
+  discountPaise?: number;
+  /** Lines priced elsewhere (aggregator orders carry the partner's prices). Skips menu pricing. */
+  priced?: PricedOrderLine[];
+}
+
+export interface PricedOrderLine {
+  menuItemId: string | null;
+  name: string;
+  variantName: string | null;
+  addons: { name: string; pricePaise: number }[];
+  unitPricePaise: number;
+  quantity: number;
+  taxRateBps: number;
+  lineTotalPaise: number;
+  notes: string | null;
 }
 
 export interface Scope {
@@ -37,7 +53,14 @@ export interface Scope {
 }
 
 /** Which product module an order "comes from", for event routing through the Integration Centre. */
-export const SOURCE_MODULE: Record<OrderSource, string> = { QR: 'online_ordering', WAITER: 'waiter_management', POS: 'pos_billing' };
+export const SOURCE_MODULE: Record<OrderSource, string> = {
+  QR: 'online_ordering',
+  WAITER: 'waiter_management',
+  POS: 'pos_billing',
+  DELIVERY: 'delivery',
+  SWIGGY: 'delivery',
+  ZOMATO: 'delivery',
+};
 
 const NEXT: Record<OrderStatus, OrderStatus[]> = {
   PLACED: ['ACCEPTED', 'PREPARING', 'READY', 'CANCELLED'],
@@ -95,7 +118,7 @@ export class OrdersService implements OnModuleInit {
   }
 
   /** Server-side pricing from the live menu (with the branch's own prices). Client prices are never trusted. */
-  async price(tx: Tx, tenantId: string, lines: CartLine[], branchId?: string | null) {
+  async price(tx: Tx, tenantId: string, lines: CartLine[], branchId?: string | null): Promise<PricedOrderLine[]> {
     const ids = [...new Set(lines.map((l) => l.menuItemId))];
     const overrides = await branchOverrides(tx, tenantId, branchId);
     const items = (
@@ -144,7 +167,7 @@ export class OrdersService implements OnModuleInit {
     if (input.tableId && !table) throw httpError(HttpStatus.BAD_REQUEST, 'INVALID_TABLE', 'Table not found');
 
     const branchId = table?.branchId ?? input.branchId ?? null;
-    const priced = await this.price(tx, scope.tenantId, input.lines, branchId);
+    const priced = input.priced ?? (await this.price(tx, scope.tenantId, input.lines, branchId));
     const number = await nextNumber(tx, scope.tenantId, 'order', today);
     const order = await tx.order.create({
       data: {
@@ -160,7 +183,7 @@ export class OrdersService implements OnModuleInit {
         customerName: input.customerName,
         customerPhone: input.customerPhone,
         notes: input.notes,
-        ...totals(priced),
+        ...totals(priced, input.discountPaise ?? 0, input.deliveryFeePaise ?? 0),
         idempotencyKey: input.idempotencyKey,
         placedById: scope.userId,
         history: [{ status: 'PLACED', at: new Date().toISOString(), by: scope.userId ?? 'customer' }],
@@ -194,7 +217,7 @@ export class OrdersService implements OnModuleInit {
     // "Never paid merely because served" (spec 8): completion needs payment; paid orders need a refund before cancelling.
     if (to === 'COMPLETED' && order.paymentStatus !== 'PAID') throw httpError(HttpStatus.CONFLICT, 'NOT_PAID', `Order ${order.label} is not paid yet`);
     if (to === 'CANCELLED' && order.paymentStatus === 'PAID') throw httpError(HttpStatus.CONFLICT, 'REFUND_FIRST', 'Refund the payment before cancelling');
-    if (to === 'COMPLETED' && order.type === 'DINE_IN' && order.status === 'READY') {
+    if (to === 'COMPLETED' && order.type !== 'TAKEAWAY' && order.status === 'READY') {
       throw httpError(HttpStatus.CONFLICT, 'NOT_SERVED', `Order ${order.label} has not been served yet`);
     }
 

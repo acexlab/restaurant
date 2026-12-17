@@ -31,6 +31,8 @@ import { PublicOrderController } from './modules/online-ordering/public-order';
 import { PosController } from './modules/pos/pos';
 import { WaiterController } from './modules/waiter/waiter';
 import { MultiBranchController } from './modules/multi-branch/multi-branch';
+import { AggregatorWebhookController, DeliveryController } from './modules/delivery/delivery.controller';
+import { DeliveryService } from './modules/delivery/delivery.service';
 
 /**
  * Modular monolith (spec 3): one deployable, with core services, the module registry and the
@@ -62,6 +64,8 @@ import { MultiBranchController } from './modules/multi-branch/multi-branch';
     PosController,
     PublicOrderController,
     MultiBranchController,
+    DeliveryController,
+    AggregatorWebhookController,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
@@ -74,6 +78,7 @@ import { MultiBranchController } from './modules/multi-branch/multi-branch';
     TokenService,
     OrdersService,
     KitchenService,
+    DeliveryService,
   ],
 })
 export class AppModule implements NestModule {
