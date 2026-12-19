@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { calls, fakeTenant, setRoutes } from './harness';
 
-vi.mock('../app/(app)/tenant', () => ({ useTenant: () => fakeTenant() }));
+let canFinance = true;
+vi.mock('../app/(app)/tenant', () => ({ useTenant: () => ({ ...fakeTenant(), can: (k: string) => k !== 'finance' || canFinance }) }));
 import PurchasingScreen from '../app/(app)/_screens/purchasing';
 
 describe('Purchasing', () => {
@@ -38,5 +39,19 @@ describe('Purchasing', () => {
     await screen.findByText('Basmati rice');
     fireEvent.click(screen.getByText('Suppliers & dues'));
     expect(screen.getAllByText('₹2,362.50').length).toBe(2);
+    expect(screen.getByText('Record UPI')).toBeTruthy();
+  });
+
+  it('shows dues without the pay controls to staff without finance access', async () => {
+    canFinance = false;
+    try {
+      render(<PurchasingScreen />);
+      await screen.findByText('Basmati rice');
+      fireEvent.click(screen.getByText('Suppliers & dues'));
+      expect(screen.getAllByText('₹2,362.50').length).toBe(2);
+      expect(screen.queryByText('Record UPI')).toBeNull();
+    } finally {
+      canFinance = true;
+    }
   });
 });

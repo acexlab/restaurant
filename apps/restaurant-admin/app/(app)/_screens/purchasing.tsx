@@ -16,7 +16,7 @@ const TABS = ['Stock', 'Purchase orders', 'Receive goods', 'Suppliers & dues'] a
 
 /** Suppliers, purchase orders, goods received (adds stock) and what is owed. */
 export default function PurchasingScreen() {
-  const { call, branchId } = useTenant();
+  const { call, branchId, can } = useTenant();
   const action = useAction();
   const [tab, setTab] = useState<(typeof TABS)[number]>('Stock');
   const data = useLoad(async () => {
@@ -33,6 +33,8 @@ export default function PurchasingScreen() {
   const [draft, setDraft] = useState({ supplierId: '', purchaseOrderId: '', invoiceRef: '', tax: '', ingredientId: '', qty: '', cost: '' });
   const [lines, setLines] = useState<Line[]>([]);
   const [pay, setPay] = useState<Record<string, string>>({});
+  // Paying a supplier needs finance access (the API checks finance.manage); storekeepers only see dues.
+  const canPay = can('finance');
 
   const run = async (fn: () => Promise<unknown>) => {
     await action.run(fn);
@@ -62,8 +64,8 @@ export default function PurchasingScreen() {
 
   const lineEditor = d && (
     <>
-      <div className="grid grid-cols-[1fr_6rem_7rem_auto] items-end gap-2">
-        <Field label="Ingredient">
+      <div className="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_6rem_7rem_auto]">
+        <Field label="Ingredient" className="col-span-2 sm:col-span-1">
           <Select value={draft.ingredientId} onChange={(e) => setDraft({ ...draft, ingredientId: e.target.value })}>
             <option value="">Choose…</option>
             {d.ingredients.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit})</option>)}
@@ -71,7 +73,7 @@ export default function PurchasingScreen() {
         </Field>
         <Field label="Qty"><Input inputMode="decimal" value={draft.qty} onChange={(e) => setDraft({ ...draft, qty: e.target.value })} /></Field>
         <Field label="Cost / unit ₹"><Input inputMode="decimal" value={draft.cost} onChange={(e) => setDraft({ ...draft, cost: e.target.value })} /></Field>
-        <Button type="button" variant="secondary" onClick={addLine}>Add</Button>
+        <Button type="button" variant="secondary" className="col-span-2 sm:col-span-1" onClick={addLine}>Add</Button>
       </div>
       <ul className="text-sm">
         {lines.map((l, i) => (
@@ -175,21 +177,21 @@ export default function PurchasingScreen() {
           </Card>
           <Card title="Supplier dues">
             {d.dues.length === 0 ? <Empty>No suppliers yet.</Empty> : (
-              <Table head={['Supplier', 'Billed', 'Paid', 'Due', 'Pay']}>
+              <Table head={canPay ? ['Supplier', 'Billed', 'Paid', 'Due', 'Pay'] : ['Supplier', 'Billed', 'Paid', 'Due']}>
                 {d.dues.map((s) => (
                   <tr key={s.supplierId}>
                     <Td className="font-medium text-stone-900">{s.name}</Td>
                     <Td>{formatPaise(s.billedPaise)}</Td>
                     <Td>{formatPaise(s.paidPaise)}</Td>
                     <Td className={s.duePaise > 0 ? 'font-semibold text-amber-800' : ''}>{formatPaise(s.duePaise)}</Td>
-                    <Td>
+                    {canPay && <Td>
                       {s.duePaise > 0 && (
                         <span className="flex gap-2">
                           <Input aria-label={`Pay ${s.name}`} className="w-24" inputMode="decimal" value={pay[s.supplierId] ?? ''} onChange={(e) => setPay({ ...pay, [s.supplierId]: e.target.value })} />
                           <Button variant="secondary" disabled={action.busy || !pay[s.supplierId]} onClick={() => run(async () => { await call(`/procurement/suppliers/${s.supplierId}/payments`, { method: 'POST', body: { amountPaise: rupees(pay[s.supplierId]), method: 'UPI' } }); setPay({ ...pay, [s.supplierId]: '' }); })}>Record UPI</Button>
                         </span>
                       )}
-                    </Td>
+                    </Td>}
                   </tr>
                 ))}
               </Table>

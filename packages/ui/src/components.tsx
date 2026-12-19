@@ -15,7 +15,7 @@ export function Button({
     <button
       {...props}
       className={cx(
-        'inline-flex min-h-9 select-none items-center justify-center gap-2 rounded-lg px-3.5 text-sm font-medium',
+        'inline-flex min-h-10 select-none items-center sm:min-h-9 justify-center gap-2 rounded-lg px-3.5 text-sm font-medium',
         // Feedback on pointer-down (:active), not on release.
         'transition-[background-color,box-shadow,translate,scale,color] duration-150 ease-out active:scale-[0.97] active:duration-100',
         'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50',
@@ -81,9 +81,9 @@ export function Badge({ children, tone }: { children: ReactNode; tone?: keyof ty
   );
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Field({ label, hint, className, children }: { label: string; hint?: string; className?: string; children: ReactNode }) {
   return (
-    <label className="block">
+    <label className={cx('block', className)}>
       <span className="mb-1 block text-sm font-medium text-stone-700">{label}</span>
       {children}
       {hint && <span className="mt-1 block text-xs text-stone-500">{hint}</span>}
