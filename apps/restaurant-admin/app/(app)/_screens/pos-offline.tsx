@@ -2,7 +2,7 @@
 
 import { Badge, Button, Card, Field, formatPaise, Input, Select } from '@xeva/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cacheMenu, cachedMenu, isNetworkError, offlineTotal, type OfflineSale, pendingSales, queueSale, syncSales } from '../offline';
+import { cacheMenu, cachedMenu, isNetworkError, offlineTotal, type OfflineSale, pendingSales, queueSale, retryParked, syncSales } from '../offline';
 import { rupees, type MenuCategory } from '../shared';
 import { useTenant } from '../tenant';
 
@@ -109,9 +109,12 @@ export function OfflineBilling({ onSynced }: { onSynced: () => void }) {
     >
       {note && <p role="status" className="mb-3 text-sm text-stone-700">{note}</p>}
       {queue.some((q) => q.error) && (
-        <ul className="mb-3 text-sm text-red-700">
-          {queue.filter((q) => q.error).map((q) => <li key={q.idempotencyKey}>{new Date(q.billedAt).toLocaleTimeString('en-IN')} {q.summary}: {q.error}</li>)}
-        </ul>
+        <div className="mb-3">
+          <ul className="text-sm text-red-700">
+            {queue.filter((q) => q.error).map((q) => <li key={q.idempotencyKey}>{new Date(q.billedAt).toLocaleTimeString('en-IN')} {q.summary}: {q.error}</li>)}
+          </ul>
+          <Button variant="secondary" className="mt-2" disabled={syncing} onClick={() => void retryParked(tenant.id).then(() => sync())}>Try these again</Button>
+        </div>
       )}
       {offline && (
         menu === null ? <p className="text-sm text-stone-500">Loading the saved menu…</p> : picks.length === 0 ? (

@@ -48,6 +48,9 @@ async function store<T>(name: 'sales' | 'menu', mode: IDBTransactionMode, fn: (s
   return new Promise<T>((resolve, reject) => {
     tx.oncomplete = () => resolve(req.result);
     tx.onerror = () => reject(tx.error);
+    // A full disk (QuotaExceededError) aborts the transaction: say so instead of never answering,
+    // so the cashier is not told a bill was saved when it was not.
+    tx.onabort = () => reject(tx.error ?? new Error('The bill could not be saved on this device'));
   });
 }
 
@@ -56,12 +59,28 @@ export const cacheMenu = (tenantId: string, branchId: string | null, menu: MenuC
 export const cachedMenu = (tenantId: string, branchId: string | null) => store<MenuCategory[] | undefined>('menu', 'readonly', (s) => s.get(menuKey(tenantId, branchId)));
 
 export const queueSale = (sale: OfflineSale) => store('sales', 'readwrite', (s) => s.put(sale));
+/** Anything else in the store (an older app version's record, a damaged entry) is left untouched, never deleted. */
+const isSale = (x: unknown): x is OfflineSale => {
+  const s = x as Partial<OfflineSale> | null;
+  return !!s && typeof s.idempotencyKey === 'string' && typeof s.tenantId === 'string' && typeof s.billedAt === 'string' && Array.isArray(s.lines) && Array.isArray(s.payments);
+};
 export const pendingSales = async (tenantId: string) =>
-  ((await store<OfflineSale[]>('sales', 'readonly', (s) => s.getAll())) ?? []).filter((x) => x.tenantId === tenantId).sort((a, b) => a.billedAt.localeCompare(b.billedAt));
+  ((await store<unknown[]>('sales', 'readonly', (s) => s.getAll())) ?? []).filter(isSale).filter((x) => x.tenantId === tenantId).sort((a, b) => a.billedAt.localeCompare(b.billedAt));
 const removeSale = (key: string) => store('sales', 'readwrite', (s) => s.delete(key));
 
-/** A fetch that never reached the server (as opposed to the server saying no). */
-export const isNetworkError = (e: unknown) => !(e instanceof ApiError) || e.status >= 500 || e.status === 0;
+/**
+ * Worth trying again later, as opposed to the server refusing this bill: the fetch never got
+ * through, the server failed, the session expired while offline (401: sign in again and the queue
+ * goes), or the server asked us to slow down.
+ */
+export const isNetworkError = (e: unknown) => !(e instanceof ApiError) || e.status >= 500 || e.status === 0 || e.status === 401 || e.status === 408 || e.status === 429;
+
+/** Puts bills the server refused back in line, e.g. after the menu item or permission was fixed. */
+export async function retryParked(tenantId: string) {
+  const parked = (await pendingSales(tenantId)).filter((s) => s.error);
+  for (const { error: _e, ...sale } of parked) await queueSale(sale);
+  return parked.length;
+}
 
 /** Sends queued bills oldest first; stops at the first network failure and keeps the rest. */
 export async function syncSales(tenantId: string, send: Send): Promise<SyncResult> {

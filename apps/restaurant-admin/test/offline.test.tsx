@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { calls, fakeTenant, setRoutes } from './harness';
 
 vi.mock('../app/(app)/tenant', () => ({ useTenant: () => fakeTenant() }));
-import { cacheMenu, offlineTotal, type OfflineSale, pendingSales, queueSale, syncSales } from '../app/(app)/offline';
+import { cacheMenu, offlineTotal, type OfflineSale, pendingSales, queueSale, retryParked, syncSales } from '../app/(app)/offline';
 import { OfflineBilling } from '../app/(app)/_screens/pos-offline';
 
 const sale = (key: string, billedAt: string): OfflineSale => ({
@@ -42,6 +42,60 @@ describe('offline queue', () => {
     expect(left.map((s) => [s.idempotencyKey, s.error])).toEqual([['k3', 'Item no longer exists']]);
     // The body sent is exactly what the API expects (no local-only fields).
     expect(Object.keys(up.mock.calls[0][1]!.body as object).sort()).toEqual(['billedAt', 'discountPaise', 'idempotencyKey', 'lines', 'offlineTotalPaise', 'payments', 'type']);
+  });
+});
+
+describe('offline queue: no lost bills', () => {
+  const ok = async () => ({ order: { label: '#1' }, balancePaise: 0, differencePaise: 0 });
+
+  it('keeps bills waiting (not parked) when the session expired while offline', async () => {
+    await queueSale({ ...sale('s1', '2026-12-18T09:00:00Z'), tenantId: 'exp' });
+    await queueSale({ ...sale('s2', '2026-12-18T09:01:00Z'), tenantId: 'exp' });
+    const expired = vi.fn().mockRejectedValue(new ApiError(401, 'UNAUTHENTICATED', 'Invalid or expired token'));
+    expect(await syncSales('exp', expired)).toMatchObject({ synced: 0, failed: 0, offline: true });
+    expect((await pendingSales('exp')).map((s) => s.error)).toEqual([undefined, undefined]);
+    for (const status of [408, 429, 503]) {
+      const busy = vi.fn().mockRejectedValue(new ApiError(status, 'BUSY', 'Try later'));
+      expect(await syncSales('exp', busy)).toMatchObject({ offline: true, failed: 0 });
+    }
+    expect(await syncSales('exp', vi.fn(ok) as never)).toMatchObject({ synced: 2 });
+    expect(await pendingSales('exp')).toHaveLength(0);
+  });
+
+  it('lets refused bills be tried again instead of sitting in the queue for ever', async () => {
+    await queueSale({ ...sale('r1', '2026-12-18T10:00:00Z'), tenantId: 'ret' });
+    await syncSales('ret', vi.fn().mockRejectedValue(new ApiError(403, 'PERMISSION_DENIED', 'Missing permission: pos.operate')));
+    expect((await pendingSales('ret'))[0].error).toContain('pos.operate');
+    expect(await retryParked('ret')).toBe(1);
+    expect((await pendingSales('ret'))[0].error).toBeUndefined();
+    expect(await syncSales('ret', vi.fn(ok) as never)).toMatchObject({ synced: 1 });
+    expect(await pendingSales('ret')).toHaveLength(0);
+  });
+
+  it('ignores a damaged or old-format record without deleting it or blocking the others', async () => {
+    const raw = await new Promise<IDBDatabase>((res, rej) => { const r = indexedDB.open('xeva-pos', 1); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    await new Promise<void>((res, rej) => { const tx = raw.transaction('sales', 'readwrite'); tx.objectStore('sales').put({ idempotencyKey: 'junk', tenantId: 'dmg' }); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); });
+    await queueSale({ ...sale('d1', '2026-12-18T11:00:00Z'), tenantId: 'dmg' });
+    expect((await pendingSales('dmg')).map((s) => s.idempotencyKey)).toEqual(['d1']);
+    expect(await syncSales('dmg', vi.fn(ok) as never)).toMatchObject({ synced: 1 });
+    const left = await new Promise<unknown>((res) => { const r = raw.transaction('sales').objectStore('sales').get('junk'); r.onsuccess = () => res(r.result); });
+    expect(left).toMatchObject({ idempotencyKey: 'junk' });
+  });
+
+  it('reports a bill that could not be saved (full storage) instead of hanging', async () => {
+    const put = IDBObjectStore.prototype.put;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore['put']>) {
+      const req = put.apply(this, args);
+      this.transaction.abort();
+      return req;
+    });
+    try {
+      const outcome = await Promise.race([queueSale({ ...sale('q1', '2026-12-18T12:00:00Z'), tenantId: 'full' }).then(() => 'saved', () => 'rejected'), new Promise((r) => setTimeout(() => r('hung'), 1000))]);
+      expect(outcome).toBe('rejected');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await pendingSales('full')).toHaveLength(0);
   });
 });
 
