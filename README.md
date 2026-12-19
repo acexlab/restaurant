@@ -32,6 +32,23 @@ pnpm --filter @xeva/super-admin dev        # http://localhost:3002
 pnpm --filter @xeva/customer-pwa dev       # http://localhost:3010 (queue TV display, join, token tracking)
 ```
 
+### Environment variables
+
+API (`backend/api/.env`, see `.env.example`):
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | yes | Runtime connection as the non-superuser `xeva_app` role (Row Level Security applies) |
+| `MIGRATION_DATABASE_URL` | yes (migrate/seed) | Schema owner connection for `prisma migrate deploy` and the seed |
+| `JWT_SECRET` | yes | Long random secret for staff sessions; never reuse the example value |
+| `JWT_TTL_SECONDS` | no (3600) | Session length |
+| `PORT` | no (4000) | API port |
+| `OUTBOX_POLL_MS` | no (1000) | Event dispatcher poll interval; 0 disables the worker |
+| `TRUST_PROXY` | no (off) | Set to `loopback` (or the hop count) when the API sits behind the Next.js apps, so public order limits are per customer |
+
+Web apps: `XEVA_API_URL` (where `/api/v1` is proxied, default `http://localhost:4000`) and, for the admin,
+`NEXT_PUBLIC_CUSTOMER_URL` (public address of the customer app, used in QR codes).
+
 The development test accounts are listed at the top of [backend/api/prisma/seed.ts](backend/api/prisma/seed.ts).
 
 ```bash

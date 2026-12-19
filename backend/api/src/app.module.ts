@@ -95,7 +95,21 @@ export class AppModule implements NestModule {
   }
 }
 
+/**
+ * TRUST_PROXY: how many proxies (or which, e.g. "loopback") sit in front of the API. The web apps
+ * reach the API through Next.js rewrites, so without it every customer appears to come from the
+ * Next server's address and the per-caller limits on public ordering become one limit for the
+ * whole restaurant. Leave unset when the API is reached directly, or X-Forwarded-For could be spoofed.
+ */
+export function trustProxySetting(raw = process.env.TRUST_PROXY): boolean | number | string {
+  const v = raw?.trim();
+  if (!v || v === 'false' || v === '0') return false;
+  if (v === 'true') return true;
+  return /^\d+$/.test(v) ? Number(v) : v;
+}
+
 export function configureApp(app: INestApplication) {
+  app.getHttpAdapter().getInstance().set('trust proxy', trustProxySetting());
   app.setGlobalPrefix('api/v1');
   app.useGlobalFilters(new ErrorFilter());
   app.enableShutdownHooks();

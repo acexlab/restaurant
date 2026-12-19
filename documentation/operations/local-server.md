@@ -61,6 +61,8 @@ After=network-online.target docker.service
 [Service]
 WorkingDirectory=/home/xeva/xeva
 ExecStart=/usr/bin/pnpm --filter @xeva/api start
+# The admin and customer apps proxy to the API from this machine: count each customer separately.
+Environment=TRUST_PROXY=loopback
 Restart=always
 User=xeva
 
