@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Header, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { z } from 'zod';
+import { inBranch } from '../../common/branch-scope';
 import { Tenant, TenantContext } from '../../common/context';
 import { httpError, parse } from '../../common/http';
 import { AuditService } from '../../core/audit/audit.service';
@@ -41,7 +42,7 @@ export class FinanceController {
   ) {}
 
   private branch(ctx: TenantContext) {
-    return ctx.branchId ? { branchId: ctx.branchId } : {};
+    return inBranch(ctx);
   }
 
   private async feature(tx: Tx, tenantId: string, key: string, label: string) {
@@ -77,9 +78,12 @@ export class FinanceController {
   @TenantScoped('finance.manage')
   async voidExpense(@Tenant() ctx: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
     await this.prisma.withTenant(ctx, async (tx) => {
-      const before = await tx.expense.findFirst({ where: { id, tenantId: ctx.tenantId, voidedAt: null } });
+      const before = await tx.expense.findFirst({ where: { id, tenantId: ctx.tenantId, voidedAt: null, ...this.branch(ctx) } });
       if (!before) throw httpError(HttpStatus.NOT_FOUND, 'EXPENSE_NOT_FOUND', 'Expense not found');
-      const after = await tx.expense.update({ where: { id }, data: { voidedAt: new Date() } });
+      // Conditional: voiding twice at once records one void, not two audit entries over one row.
+      const { count } = await tx.expense.updateMany({ where: { id, voidedAt: null }, data: { voidedAt: new Date() } });
+      if (count !== 1) throw httpError(HttpStatus.NOT_FOUND, 'EXPENSE_NOT_FOUND', 'Expense not found');
+      const after = await tx.expense.findUniqueOrThrow({ where: { id } });
       await this.audit.record(tx, ctx, { action: 'expense.voided', entityType: 'Expense', entityId: id, before, after });
     });
   }
@@ -106,6 +110,8 @@ export class FinanceController {
       await this.feature(tx, ctx.tenantId, 'cash_up', 'Daily cash-up');
       const d = input.date ?? localDate((await tx.tenant.findUniqueOrThrow({ where: { id: ctx.tenantId } })).timezone);
       const where = { tenantId: ctx.tenantId, date: new Date(d), branchId: ctx.branchId ?? null };
+      // One count per till per day: serialise concurrent closes (cash_ups has no unique key over a nullable branch).
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`cash_up:${ctx.tenantId}:${ctx.branchId ?? 'all'}:${d}`}))`;
       if (await tx.cashUp.findFirst({ where })) throw httpError(HttpStatus.CONFLICT, 'ALREADY_CASHED_UP', `The till for ${d} is already counted`);
       const f = await this.cashFlows(tx, ctx, d);
       const expectedPaise = input.openingFloatPaise + f.cashSalesPaise - f.cashPaidOutPaise;

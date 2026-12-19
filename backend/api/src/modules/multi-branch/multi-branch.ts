@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Put, Query } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
+import { assertSameBranch, inBranch } from '../../common/branch-scope';
 import { Tenant, TenantContext } from '../../common/context';
 import { httpError, parse } from '../../common/http';
 import { AuditService } from '../../core/audit/audit.service';
@@ -45,6 +46,7 @@ export class MultiBranchController {
   @Get('branches/:branchId/overrides')
   @TenantScoped('menu.view')
   overrides(@Tenant() ctx: TenantContext, @Param('branchId', ParseUUIDPipe) branchId: string) {
+    assertSameBranch(ctx, branchId);
     return this.prisma.withTenant(ctx, async (tx) => {
       await this.branch(tx, ctx.tenantId, branchId);
       return tx.menuItemBranchOverride.findMany({ where: { tenantId: ctx.tenantId, branchId } });
@@ -60,6 +62,7 @@ export class MultiBranchController {
     @Body() body: unknown,
   ) {
     const input = parse(OverrideSchema, body);
+    assertSameBranch(ctx, branchId);
     return this.prisma.withTenant(ctx, async (tx) => {
       await this.branch(tx, ctx.tenantId, branchId);
       const item = await tx.menuItem.findFirst({ where: { id: menuItemId, tenantId: ctx.tenantId, deletedAt: null }, include: { variants: true } });
@@ -90,23 +93,27 @@ export class MultiBranchController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @TenantScoped('menu.modify')
   async clearOverride(@Tenant() ctx: TenantContext, @Param('branchId', ParseUUIDPipe) branchId: string, @Param('menuItemId', ParseUUIDPipe) menuItemId: string) {
+    assertSameBranch(ctx, branchId);
     await this.prisma.withTenant(ctx, async (tx) => {
       await tx.menuItemBranchOverride.deleteMany({ where: { tenantId: ctx.tenantId, branchId, menuItemId } });
       await this.audit.record(tx, ctx, { action: 'menu.branch_override_cleared', entityType: 'MenuItem', entityId: menuItemId, metadata: { branchId } });
     });
   }
 
-  /** Paid sales per branch and for the whole group over a date range (?from=&to=, YYYY-MM-DD). */
+  /**
+   * Paid sales per branch and for the whole group over a date range (?from=&to=, YYYY-MM-DD).
+   * With a branch selected (always so for branch-scoped staff) only that branch is reported.
+   */
   @Get('reports/sales')
   @TenantScoped('reports.branches')
   sales(@Tenant() ctx: TenantContext, @Query() q: unknown) {
     return this.prisma.withTenant(ctx, async (tx) => {
       const range = await dateRange(tx, ctx.tenantId, q);
       const [branches, groups] = await Promise.all([
-        tx.branch.findMany({ where: { tenantId: ctx.tenantId, deletedAt: null }, orderBy: { createdAt: 'asc' } }),
+        tx.branch.findMany({ where: { tenantId: ctx.tenantId, deletedAt: null, ...(ctx.branchId ? { id: ctx.branchId } : {}) }, orderBy: { createdAt: 'asc' } }),
         tx.order.groupBy({
           by: ['branchId'],
-          where: { tenantId: ctx.tenantId, paymentStatus: 'PAID', serviceDate: { gte: range.gte, lte: range.lte } },
+          where: { tenantId: ctx.tenantId, paymentStatus: 'PAID', serviceDate: { gte: range.gte, lte: range.lte }, ...inBranch(ctx) },
           _count: { _all: true },
           _sum: { subtotalPaise: true, discountPaise: true, taxPaise: true, totalPaise: true, deliveryFeePaise: true },
         }),

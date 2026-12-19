@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { assertSameBranch } from '../../common/branch-scope';
 import * as bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
 import { z } from 'zod';
@@ -243,6 +244,7 @@ export class TenantsController {
   @TenantScoped('branches.manage')
   async updateBranch(@Tenant() ctx: TenantContext, @Param('branchId', ParseUUIDPipe) branchId: string, @Body() body: unknown) {
     const input = parse(UpdateBranchSchema, body);
+    assertSameBranch(ctx, branchId);
     return this.prisma.withTenant(ctx, async (tx) => {
       const before = await tx.branch.findFirst({ where: { id: branchId, tenantId: ctx.tenantId, deletedAt: null } });
       if (!before) throw httpError(HttpStatus.NOT_FOUND, 'BRANCH_NOT_FOUND', 'Branch not found');

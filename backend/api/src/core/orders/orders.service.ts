@@ -54,6 +54,15 @@ export interface Scope {
   userId?: string;
 }
 
+/**
+ * Serialises work on one idempotency key until the transaction ends. Call it before looking for an
+ * existing order: a retry that races the first attempt then waits and finds that order, instead of
+ * repeating side effects (coupon use, payments) and failing on the unique index.
+ */
+export async function lockIdempotencyKey(tx: Tx, tenantId: string, key: string) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`order-key:${tenantId}:${key}`}))`;
+}
+
 /** Which product module an order "comes from", for event routing through the Integration Centre. */
 export const SOURCE_MODULE: Record<OrderSource, string> = {
   QR: 'online_ordering',
@@ -160,6 +169,7 @@ export class OrdersService implements OnModuleInit {
 
   async create(tx: Tx, scope: Scope, input: CreateOrderInput, today: string) {
     if (input.idempotencyKey) {
+      await lockIdempotencyKey(tx, scope.tenantId, input.idempotencyKey);
       const existing = await tx.order.findUnique({
         where: { tenantId_idempotencyKey: { tenantId: scope.tenantId, idempotencyKey: input.idempotencyKey } },
         include: { items: true },

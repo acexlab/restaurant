@@ -2,11 +2,12 @@ import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post
 import type { Order } from '@prisma/client';
 import { z } from 'zod';
 import { Tenant, TenantContext } from '../../common/context';
+import { inBranch } from '../../common/branch-scope';
 import { financialYear, nextNumber } from '../../common/counters';
 import { httpError, parse } from '../../common/http';
 import { AuditService } from '../../core/audit/audit.service';
 import { CartLineSchema } from '../../core/orders/orders.controller';
-import { OrdersService } from '../../core/orders/orders.service';
+import { lockIdempotencyKey, OrdersService } from '../../core/orders/orders.service';
 import { totals } from '../../core/orders/pricing';
 import { ForModule, TenantScoped } from '../../core/tenancy/tenant.guard';
 import { OutboxService } from '../../integration-engine/outbox.service';
@@ -79,10 +80,12 @@ export class PosController {
   discount(@Tenant() ctx: TenantContext, @Param('orderId', ParseUUIDPipe) id: string, @Body() body: unknown) {
     const input = parse(DiscountSchema, body);
     return this.prisma.withTenant(ctx, async (tx) => {
-      const order = await this.locked(tx, ctx.tenantId, id);
+      const order = await this.locked(tx, ctx, id);
       if (order.paymentStatus !== 'UNPAID' || paidSoFar(order.payments) > 0) {
         throw httpError(HttpStatus.CONFLICT, 'BILL_LOCKED', 'Discounts can only be applied before any payment');
       }
+      // The coupon's use is already counted: a manual discount would silently replace it.
+      if (order.couponCode) throw httpError(HttpStatus.CONFLICT, 'COUPON_ALREADY_APPLIED', `${order.couponCode} is already applied to this bill`);
       if (input.discountPaise > order.subtotalPaise) throw httpError(HttpStatus.BAD_REQUEST, 'DISCOUNT_TOO_LARGE', 'Discount is more than the bill');
       const t = totals(order.items, input.discountPaise, order.deliveryFeePaise);
       const after = await tx.order.update({ where: { id }, data: t, include: { items: true, payments: true } });
@@ -103,7 +106,7 @@ export class PosController {
   pay(@Tenant() ctx: TenantContext, @Param('orderId', ParseUUIDPipe) id: string, @Body() body: unknown) {
     const input = parse(PaymentSchema, body);
     return this.prisma.withTenant(ctx, async (tx) => {
-      const order = await this.locked(tx, ctx.tenantId, id);
+      const order = await this.locked(tx, ctx, id);
       if (order.status === 'CANCELLED' || order.paymentStatus !== 'UNPAID') {
         throw httpError(HttpStatus.CONFLICT, 'NOT_PAYABLE', `Order ${order.label} is ${order.paymentStatus === 'PAID' ? 'already paid' : order.status.toLowerCase()}`);
       }
@@ -133,7 +136,7 @@ export class PosController {
     const { reason } = parse(RefundSchema, body);
     return this.prisma.withTenant(ctx, async (tx) => {
       if (!(await isFeatureEnabled(tx, ctx.tenantId, MODULE_ID, 'refunds'))) throw httpError(HttpStatus.FORBIDDEN, 'FEATURE_DISABLED', 'Refunds are switched off');
-      const order = await this.locked(tx, ctx.tenantId, id);
+      const order = await this.locked(tx, ctx, id);
       if (order.paymentStatus !== 'PAID') throw httpError(HttpStatus.CONFLICT, 'NOT_PAID', 'Only paid orders can be refunded');
       const amount = paidSoFar(order.payments);
       await tx.payment.updateMany({ where: { orderId: id, refundedAt: null }, data: { refundedAt: new Date() } });
@@ -149,7 +152,7 @@ export class PosController {
   @TenantScoped('pos.view')
   invoice(@Tenant() ctx: TenantContext, @Param('orderId', ParseUUIDPipe) id: string) {
     return this.prisma.withTenant(ctx, async (tx) => {
-      const order = await tx.order.findFirst({ where: { id, tenantId: ctx.tenantId }, include: { items: true, payments: true } });
+      const order = await tx.order.findFirst({ where: { id, tenantId: ctx.tenantId, ...inBranch(ctx) }, include: { items: true, payments: true } });
       if (!order) throw httpError(HttpStatus.NOT_FOUND, 'ORDER_NOT_FOUND', 'Order not found');
       const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: ctx.tenantId } });
       const branch = await tx.branch.findFirst({ where: { tenantId: ctx.tenantId, ...(order.branchId ? { id: order.branchId } : {}) }, orderBy: { createdAt: 'asc' } });
@@ -209,6 +212,7 @@ export class PosController {
   offlineSale(@Tenant() ctx: TenantContext, @Body() body: unknown) {
     const input = parse(OfflineSaleSchema, body);
     return this.prisma.withTenant(ctx, async (tx) => {
+      await lockIdempotencyKey(tx, ctx.tenantId, input.idempotencyKey);
       const existing = await tx.order.findUnique({ where: { tenantId_idempotencyKey: { tenantId: ctx.tenantId, idempotencyKey: input.idempotencyKey } }, include: { payments: true } });
       if (existing) return { order: existing, duplicate: true, balancePaise: existing.totalPaise - paidSoFar(existing.payments), differencePaise: existing.totalPaise - input.offlineTotalPaise };
       if (input.discountPaise && !input.discountReason) throw httpError(HttpStatus.BAD_REQUEST, 'REASON_REQUIRED', 'Give a reason for the discount');
@@ -256,9 +260,9 @@ export class PosController {
   }
 
   /** Row-locks the order so two cashiers can't settle the same bill twice. */
-  private async locked(tx: Tx, tenantId: string, id: string) {
+  private async locked(tx: Tx, ctx: TenantContext, id: string) {
     await tx.$queryRaw`SELECT id FROM orders WHERE id = ${id}::uuid FOR UPDATE`;
-    const order = await tx.order.findFirst({ where: { id, tenantId }, include: { items: true, payments: true } });
+    const order = await tx.order.findFirst({ where: { id, tenantId: ctx.tenantId, ...inBranch(ctx) }, include: { items: true, payments: true } });
     if (!order) throw httpError(HttpStatus.NOT_FOUND, 'ORDER_NOT_FOUND', 'Order not found');
     return order;
   }

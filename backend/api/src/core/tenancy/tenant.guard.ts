@@ -6,6 +6,7 @@ import { httpError } from '../../common/http';
 import { PrismaService } from '../../prisma/prisma.service';
 
 const PERMISSIONS_KEY = 'xeva:permissions';
+const ANY_PERMISSIONS_KEY = 'xeva:anyPermissions';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -89,6 +90,10 @@ export class TenantGuard implements CanActivate {
     if (missing.length) {
       throw httpError(HttpStatus.FORBIDDEN, 'PERMISSION_DENIED', `Missing permission: ${missing.join(', ')}`);
     }
+    const anyOf = this.reflector.getAllAndOverride<string[]>(ANY_PERMISSIONS_KEY, [context.getHandler(), context.getClass()]) ?? [];
+    if (anyOf.length && !anyOf.some((p) => hasPermission(tenantCtx.permissions, p))) {
+      throw httpError(HttpStatus.FORBIDDEN, 'PERMISSION_DENIED', `Missing permission: one of ${anyOf.join(', ')}`);
+    }
 
     const moduleId = this.reflector.getAllAndOverride<string>(MODULE_KEY, [context.getHandler(), context.getClass()]);
     if (moduleId) {
@@ -106,6 +111,12 @@ export class TenantGuard implements CanActivate {
 const MODULE_KEY = 'xeva:module';
 /** Route belongs to a product module: it answers only while that module is ACTIVE for the tenant. */
 export const ForModule = (moduleId: string) => SetMetadata(MODULE_KEY, moduleId);
+
+/** Route runs in a verified tenant context and requires at least one of the listed permissions. */
+export function TenantScopedAny(...permissions: string[]) {
+  if (!permissions.length) throw new Error('TenantScopedAny needs at least one permission');
+  return applyDecorators(SetMetadata(ANY_PERMISSIONS_KEY, permissions), UseGuards(TenantGuard));
+}
 
 /** Route runs in a verified tenant context and requires all listed permissions. */
 export function TenantScoped(...permissions: string[]) {

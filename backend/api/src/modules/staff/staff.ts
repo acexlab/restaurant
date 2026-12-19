@@ -1,6 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, StaffMember } from '@prisma/client';
+import { hasPermission } from '@xeva/contracts';
 import { z } from 'zod';
+import { assertSameBranch, inBranch, inBranchOrShared } from '../../common/branch-scope';
 import { Tenant, TenantContext } from '../../common/context';
 import { httpError, indianMobile, parse } from '../../common/http';
 import { AuditService } from '../../core/audit/audit.service';
@@ -39,6 +41,11 @@ const span = (s: { startTime: string; endTime: string }) => {
 };
 const today = async (tx: Tx, tenantId: string) => localDate((await tx.tenant.findUniqueOrThrow({ where: { id: tenantId } })).timezone);
 
+/** Salaries are for whoever manages staff records; attendance viewers (managers) see the rest. */
+function visible<T extends Pick<StaffMember, 'monthlySalaryPaise'>>(ctx: TenantContext, m: T): T {
+  return hasPermission(ctx.permissions, 'staff.manage') ? m : { ...m, monthlySalaryPaise: null };
+}
+
 /** Staff records (roles, branch, salary), weekly shifts and daily attendance with check-in/out. */
 @Controller('staff')
 @ForModule(MODULE_ID)
@@ -49,19 +56,22 @@ export class StaffController {
     private readonly outbox: OutboxService,
   ) {}
 
+  /** Staff of the selected branch plus group-wide staff (no branch). */
   private branchScope(ctx: TenantContext): Prisma.StaffMemberWhereInput {
-    return ctx.branchId ? { OR: [{ branchId: ctx.branchId }, { branchId: null }] } : {};
+    return inBranchOrShared(ctx);
   }
 
   @Get('members')
   @TenantScoped('staff.attendance.view')
   members(@Tenant() ctx: TenantContext, @Query() q: unknown) {
     const { role } = parse(MembersQuery, q);
-    return this.prisma.withTenant(ctx, (tx) =>
-      tx.staffMember.findMany({
-        where: { tenantId: ctx.tenantId, ...this.branchScope(ctx), ...(role ? { role: { equals: role, mode: 'insensitive' }, isActive: true } : {}) },
-        orderBy: [{ isActive: 'desc' }, { fullName: 'asc' }],
-      }),
+    return this.prisma.withTenant(ctx, async (tx) =>
+      (
+        await tx.staffMember.findMany({
+          where: { tenantId: ctx.tenantId, ...this.branchScope(ctx), ...(role ? { role: { equals: role, mode: 'insensitive' }, isActive: true } : {}) },
+          orderBy: [{ isActive: 'desc' }, { fullName: 'asc' }],
+        })
+      ).map((m) => visible(ctx, m)),
     );
   }
 
@@ -69,6 +79,7 @@ export class StaffController {
   @TenantScoped('staff.manage')
   create(@Tenant() ctx: TenantContext, @Body() body: unknown) {
     const input = parse(MemberSchema, body);
+    assertSameBranch(ctx, input.branchId);
     return this.prisma.withTenant(ctx, async (tx) => {
       await this.checkLinks(tx, ctx.tenantId, input);
       const m = await tx.staffMember.create({ data: { tenantId: ctx.tenantId, ...input, branchId: input.branchId ?? ctx.branchId, joinedOn: input.joinedOn ? new Date(input.joinedOn) : null } });
@@ -81,8 +92,9 @@ export class StaffController {
   @TenantScoped('staff.manage')
   update(@Tenant() ctx: TenantContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
     const input = parse(MemberSchema.partial(), body);
+    assertSameBranch(ctx, input.branchId);
     return this.prisma.withTenant(ctx, async (tx) => {
-      const before = await this.member(tx, ctx.tenantId, id);
+      const before = await this.member(tx, ctx, id);
       await this.checkLinks(tx, ctx.tenantId, input);
       const after = await tx.staffMember.update({ where: { id }, data: { ...input, ...(input.joinedOn ? { joinedOn: new Date(input.joinedOn) } : {}) } });
       await this.audit.record(tx, ctx, { action: 'staff.updated', entityType: 'StaffMember', entityId: id, before, after });
@@ -98,7 +110,7 @@ export class StaffController {
     return this.prisma.withTenant(ctx, async (tx) => {
       const r = await dateRange(tx, ctx.tenantId, q);
       return tx.staffShift.findMany({
-        where: { tenantId: ctx.tenantId, date: { gte: r.gte, lte: r.lte }, ...(ctx.branchId ? { branchId: ctx.branchId } : {}) },
+        where: { tenantId: ctx.tenantId, date: { gte: r.gte, lte: r.lte }, ...inBranch(ctx) },
         include: { staff: { select: { fullName: true, role: true } } },
         orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
       });
@@ -111,7 +123,7 @@ export class StaffController {
     const input = parse(ShiftSchema, body);
     return this.prisma.withTenant(ctx, async (tx) => {
       if (!(await isFeatureEnabled(tx, ctx.tenantId, MODULE_ID, 'shift_scheduling'))) throw httpError(HttpStatus.FORBIDDEN, 'FEATURE_DISABLED', 'Shift scheduling is switched off');
-      const m = await this.member(tx, ctx.tenantId, input.staffId);
+      const m = await this.member(tx, ctx, input.staffId);
       if (!m.isActive) throw httpError(HttpStatus.CONFLICT, 'STAFF_INACTIVE', `${m.fullName} is no longer active`);
       const [a, b] = span(input);
       const same = await tx.staffShift.findMany({ where: { tenantId: ctx.tenantId, staffId: input.staffId, date: new Date(input.date) } });
@@ -127,7 +139,7 @@ export class StaffController {
   @TenantScoped('staff.manage')
   async removeShift(@Tenant() ctx: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
     await this.prisma.withTenant(ctx, async (tx) => {
-      const { count } = await tx.staffShift.deleteMany({ where: { id, tenantId: ctx.tenantId } });
+      const { count } = await tx.staffShift.deleteMany({ where: { id, tenantId: ctx.tenantId, ...inBranch(ctx) } });
       if (!count) throw httpError(HttpStatus.NOT_FOUND, 'SHIFT_NOT_FOUND', 'Shift not found');
     });
   }
@@ -146,7 +158,7 @@ export class StaffController {
         include: { shifts: { where: { date: d } }, attendance: { where: { date: d } } },
         orderBy: { fullName: 'asc' },
       });
-      return members.map(({ shifts, attendance, ...m }) => ({ ...m, shifts, attendance: attendance[0] ?? null }));
+      return members.map(({ shifts, attendance, ...m }) => ({ ...visible(ctx, m), shifts, attendance: attendance[0] ?? null }));
     });
   }
 
@@ -155,7 +167,7 @@ export class StaffController {
   @TenantScoped('staff.attendance.modify')
   checkIn(@Tenant() ctx: TenantContext, @Param('staffId', ParseUUIDPipe) staffId: string) {
     return this.prisma.withTenant(ctx, async (tx) => {
-      const m = await this.member(tx, ctx.tenantId, staffId);
+      const m = await this.member(tx, ctx, staffId);
       const date = new Date(await today(tx, ctx.tenantId));
       const existing = await tx.attendance.findUnique({ where: { staffId_date: { staffId, date } } });
       if (existing?.checkInAt) throw httpError(HttpStatus.CONFLICT, 'ALREADY_CHECKED_IN', `${m.fullName} has already checked in today`);
@@ -174,7 +186,7 @@ export class StaffController {
   @TenantScoped('staff.attendance.modify')
   checkOut(@Tenant() ctx: TenantContext, @Param('staffId', ParseUUIDPipe) staffId: string) {
     return this.prisma.withTenant(ctx, async (tx) => {
-      const m = await this.member(tx, ctx.tenantId, staffId);
+      const m = await this.member(tx, ctx, staffId);
       const date = new Date(await today(tx, ctx.tenantId));
       const existing = await tx.attendance.findUnique({ where: { staffId_date: { staffId, date } } });
       if (!existing?.checkInAt) throw httpError(HttpStatus.CONFLICT, 'NOT_CHECKED_IN', `${m.fullName} has not checked in today`);
@@ -192,7 +204,7 @@ export class StaffController {
   mark(@Tenant() ctx: TenantContext, @Param('staffId', ParseUUIDPipe) staffId: string, @Body() body: unknown) {
     const input = parse(MarkSchema, body);
     return this.prisma.withTenant(ctx, async (tx) => {
-      await this.member(tx, ctx.tenantId, staffId);
+      await this.member(tx, ctx, staffId);
       const date = new Date(input.date ?? (await today(tx, ctx.tenantId)));
       const before = await tx.attendance.findUnique({ where: { staffId_date: { staffId, date } } });
       const row = await tx.attendance.upsert({
@@ -233,8 +245,9 @@ export class StaffController {
     });
   }
 
-  private async member(tx: Tx, tenantId: string, id: string) {
-    const m = await tx.staffMember.findFirst({ where: { id, tenantId } });
+  /** A staff member the caller may see: with a branch selected, that branch's or group-wide staff only. */
+  private async member(tx: Tx, ctx: TenantContext, id: string) {
+    const m = await tx.staffMember.findFirst({ where: { id, tenantId: ctx.tenantId, ...this.branchScope(ctx) } });
     if (!m) throw httpError(HttpStatus.NOT_FOUND, 'STAFF_NOT_FOUND', 'Staff member not found');
     return m;
   }

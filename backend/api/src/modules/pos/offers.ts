@@ -1,11 +1,12 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
-import type { Coupon } from '@prisma/client';
+import { Prisma, type Coupon } from '@prisma/client';
 import { z } from 'zod';
 import { Tenant, TenantContext } from '../../common/context';
+import { inBranch } from '../../common/branch-scope';
 import { httpError, parse } from '../../common/http';
 import { AuditService } from '../../core/audit/audit.service';
 import { totals } from '../../core/orders/pricing';
-import { ForModule, TenantScoped } from '../../core/tenancy/tenant.guard';
+import { ForModule, TenantScoped, TenantScopedAny } from '../../core/tenancy/tenant.guard';
 import { isFeatureEnabled } from '../../module-registry/module-registry.service';
 import { PrismaService, Tx } from '../../prisma/prisma.service';
 import { localDate } from '../digital-token/token.service';
@@ -66,8 +67,9 @@ export class OffersController {
     private readonly audit: AuditService,
   ) {}
 
+  /** Cashiers see the codes they can apply; whoever manages offers sees them without needing the POS. */
   @Get('coupons')
-  @TenantScoped('pos.view')
+  @TenantScopedAny('pos.view', 'offers.manage')
   list(@Tenant() ctx: TenantContext) {
     return this.prisma.withTenant(ctx, (tx) => tx.coupon.findMany({ where: { tenantId: ctx.tenantId }, orderBy: [{ isActive: 'desc' }, { createdAt: 'desc' }] }));
   }
@@ -77,10 +79,15 @@ export class OffersController {
   create(@Tenant() ctx: TenantContext, @Body() body: unknown) {
     const input = parse(CouponSchema, body);
     return this.prisma.withTenant(ctx, async (tx) => {
-      if (await tx.coupon.findUnique({ where: { tenantId_code: { tenantId: ctx.tenantId, code: input.code } } })) throw httpError(HttpStatus.CONFLICT, 'CODE_TAKEN', `${input.code} already exists`);
-      const c = await tx.coupon.create({
-        data: { tenantId: ctx.tenantId, ...input, validFrom: input.validFrom ? new Date(input.validFrom) : null, validTo: input.validTo ? new Date(input.validTo) : null },
-      });
+      const taken = () => httpError(HttpStatus.CONFLICT, 'CODE_TAKEN', `${input.code} already exists`);
+      if (await tx.coupon.findUnique({ where: { tenantId_code: { tenantId: ctx.tenantId, code: input.code } } })) throw taken();
+      const c = await tx.coupon
+        .create({ data: { tenantId: ctx.tenantId, ...input, validFrom: input.validFrom ? new Date(input.validFrom) : null, validTo: input.validTo ? new Date(input.validTo) : null } })
+        .catch((e: unknown) => {
+          // Two managers creating the same code at once: the unique index decides.
+          if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw taken();
+          throw e;
+        });
       await this.audit.record(tx, ctx, { action: 'coupon.created', entityType: 'Coupon', entityId: c.id, after: c });
       return c;
     });
@@ -107,7 +114,7 @@ export class OffersController {
     const { code } = parse(ApplySchema, body);
     return this.prisma.withTenant(ctx, async (tx) => {
       await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId}::uuid FOR UPDATE`;
-      const order = await tx.order.findFirst({ where: { id: orderId, tenantId: ctx.tenantId }, include: { items: true, payments: true } });
+      const order = await tx.order.findFirst({ where: { id: orderId, tenantId: ctx.tenantId, ...inBranch(ctx) }, include: { items: true, payments: true } });
       if (!order) throw httpError(HttpStatus.NOT_FOUND, 'ORDER_NOT_FOUND', 'Order not found');
       if (order.paymentStatus !== 'UNPAID' || order.status === 'CANCELLED' || order.payments.length) throw httpError(HttpStatus.CONFLICT, 'NOT_DISCOUNTABLE', `Order ${order.label} can no longer be discounted`);
       if (order.couponCode) throw httpError(HttpStatus.CONFLICT, 'COUPON_ALREADY_APPLIED', `${order.couponCode} is already applied`);

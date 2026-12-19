@@ -2,13 +2,14 @@ import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Ip, Param, ParseU
 import { Prisma } from '@prisma/client';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { z } from 'zod';
+import { inBranchOrShared } from '../../common/branch-scope';
 import { Tenant, TenantContext } from '../../common/context';
 import { httpError, indianMobile, parse } from '../../common/http';
 import { notFound, rateLimit, withPublicTenant } from '../../common/public';
 import { AuditService } from '../../core/audit/audit.service';
 import { Public } from '../../core/identity/auth.guards';
 import { CartLineSchema } from '../../core/orders/orders.controller';
-import { OrdersService } from '../../core/orders/orders.service';
+import { lockIdempotencyKey, OrdersService } from '../../core/orders/orders.service';
 import { ForModule, TenantScoped } from '../../core/tenancy/tenant.guard';
 import { isFeatureEnabled } from '../../module-registry/module-registry.service';
 import { PrismaService, Tx } from '../../prisma/prisma.service';
@@ -105,6 +106,7 @@ export class DeliveryController {
     return this.prisma.withTenant(ctx, async (tx) => {
       if (!(await isFeatureEnabled(tx, ctx.tenantId, MODULE_ID, 'own_delivery'))) throw httpError(HttpStatus.FORBIDDEN, 'FEATURE_DISABLED', 'Own delivery is switched off');
       if (input.idempotencyKey) {
+        await lockIdempotencyKey(tx, ctx.tenantId, input.idempotencyKey);
         const again = await tx.order.findUnique({ where: { tenantId_idempotencyKey: { tenantId: ctx.tenantId, idempotencyKey: input.idempotencyKey } } });
         if (again) return this.delivery.forOrder(tx, ctx, again.id);
       }
@@ -164,7 +166,7 @@ export class DeliveryController {
       let rider: { riderName: string; riderPhone?: string; riderStaffId?: string };
       if ('riderStaffId' in input) {
         // A rider from the Staff module: name and phone come from the staff record.
-        const m = await tx.staffMember.findFirst({ where: { id: input.riderStaffId, tenantId: ctx.tenantId, isActive: true } });
+        const m = await tx.staffMember.findFirst({ where: { id: input.riderStaffId, tenantId: ctx.tenantId, isActive: true, ...inBranchOrShared(ctx) } });
         if (!m) throw httpError(HttpStatus.BAD_REQUEST, 'STAFF_NOT_FOUND', 'Rider not found in staff records');
         rider = { riderName: m.fullName, riderPhone: m.phone ?? undefined, riderStaffId: m.id };
       } else rider = input;

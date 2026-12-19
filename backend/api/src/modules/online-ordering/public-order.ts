@@ -1,4 +1,5 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Ip, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { httpError, indianMobile, parse } from '../../common/http';
@@ -6,7 +7,7 @@ import { notFound, rateLimit, withPublicTenant } from '../../common/public';
 import { Public } from '../../core/identity/auth.guards';
 import { applyOverride, branchOverrides } from '../../core/menu/branch-pricing';
 import { CartLineSchema } from '../../core/orders/orders.controller';
-import { OrdersService } from '../../core/orders/orders.service';
+import { lockIdempotencyKey, OrdersService } from '../../core/orders/orders.service';
 import { totals } from '../../core/orders/pricing';
 import { isFeatureEnabled } from '../../module-registry/module-registry.service';
 import { PrismaService, Tx } from '../../prisma/prisma.service';
@@ -97,7 +98,7 @@ export class PublicOrderController {
   place(@Param('slug') slug: string, @Ip() ip: string, @Body() body: unknown) {
     const input = parse(OrderSchema, body);
     rateLimit(`order:${slug}:${ip}`, 10);
-    return withPublicTenant(this.prisma, slug, ['online_ordering'], async (tx, tenant, { today }) => {
+    return this.onceByKey(slug, input.idempotencyKey, (o) => ({ orderId: o.id, label: o.label }), () => withPublicTenant(this.prisma, slug, ['online_ordering'], async (tx, tenant, { today }) => {
       if (!(await isFeatureEnabled(tx, tenant.id, 'online_ordering', 'dine_in'))) {
         throw httpError(HttpStatus.FORBIDDEN, 'FEATURE_DISABLED', 'Ordering from the table is switched off. Please order with our staff.');
       }
@@ -109,7 +110,7 @@ export class PublicOrderController {
         today,
       );
       return { orderId: order.id, label: order.label };
-    });
+    }));
   }
 
   /** Whether takeaway ordering is open, and which outlets take it. */
@@ -143,10 +144,11 @@ export class PublicOrderController {
   placeTakeaway(@Param('slug') slug: string, @Ip() ip: string, @Body() body: unknown) {
     const input = parse(TakeawaySchema, body);
     rateLimit(`order:${slug}:${ip}`, 10);
-    return withPublicTenant(this.prisma, slug, ['online_ordering'], async (tx, tenant, { today, active }) => {
+    return this.onceByKey(slug, input.idempotencyKey, (o) => ({ orderId: o.id, label: o.label, totalPaise: o.totalPaise }), () => withPublicTenant(this.prisma, slug, ['online_ordering'], async (tx, tenant, { today, active }) => {
       if (!(await isFeatureEnabled(tx, tenant.id, 'online_ordering', 'takeaway'))) {
         throw httpError(HttpStatus.FORBIDDEN, 'FEATURE_DISABLED', 'Takeaway ordering is switched off. Please call the restaurant.');
       }
+      await lockIdempotencyKey(tx, tenant.id, input.idempotencyKey);
       const existing = await tx.order.findUnique({ where: { tenantId_idempotencyKey: { tenantId: tenant.id, idempotencyKey: input.idempotencyKey } } });
       if (existing) return { orderId: existing.id, label: existing.label, totalPaise: existing.totalPaise };
       const pickupAt = input.pickupAt ? new Date(input.pickupAt) : undefined;
@@ -174,7 +176,25 @@ export class PublicOrderController {
         today,
       );
       return { orderId: order.id, label: order.label, totalPaise: order.totalPaise };
-    });
+    }));
+  }
+
+  /**
+   * Two requests with the same idempotency key at the same moment (a double tap, a retry racing
+   * the first attempt): the loser hits the unique index and its transaction rolls back, coupon use
+   * included. Answer it with the order the winner created instead of a 500.
+   */
+  private async onceByKey<T>(slug: string, key: string, shape: (o: { id: string; label: string; totalPaise: number }) => T, place: () => Promise<T>): Promise<T> {
+    try {
+      return await place();
+    } catch (e) {
+      if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002')) throw e;
+      const existing = await withPublicTenant(this.prisma, slug, ['online_ordering'], (tx, tenant) =>
+        tx.order.findUnique({ where: { tenantId_idempotencyKey: { tenantId: tenant.id, idempotencyKey: key } } }),
+      );
+      if (!existing) throw e;
+      return shape(existing);
+    }
   }
 
   /** The guest's own order. Never includes phone numbers or staff details. */
