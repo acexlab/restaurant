@@ -22,9 +22,13 @@ const parseOptions = (s: string) =>
 const formatOptions = (o: { name: string; pricePaise: number }[]) => o.map((x) => `${x.name}: ${x.pricePaise / 100}`).join(', ');
 
 export default function MenuScreen() {
-  const { call } = useTenant();
+  const { call, branchId } = useTenant();
   const action = useAction();
-  const menu = useLoad(() => call<MenuCategory[]>('/menu'), []);
+  // This screen edits the central menu: with a branch selected, show the central values (`base`), not the branch's.
+  const menu = useLoad(
+    async () => (await call<MenuCategory[]>('/menu')).map((c) => ({ ...c, items: c.items.map((i) => (i.base ? { ...i, ...i.base } : i)) })),
+    [branchId],
+  );
   const [cat, setCat] = useState({ name: '', nameMl: '' });
   const [item, setItem] = useState(emptyItem);
 

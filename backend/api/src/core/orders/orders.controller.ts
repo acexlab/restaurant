@@ -1,9 +1,10 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { z } from 'zod';
+import { inBranch } from '../../common/branch-scope';
 import { Tenant, TenantContext } from '../../common/context';
 import { httpError, indianMobile, parse } from '../../common/http';
 import { localDate } from '../../modules/digital-token/token.service';
-import { PrismaService } from '../../prisma/prisma.service';
+import { PrismaService, Tx } from '../../prisma/prisma.service';
 import { TenantScoped } from '../tenancy/tenant.guard';
 import { OrdersService, SOURCE_MODULE } from './orders.service';
 
@@ -51,6 +52,7 @@ export class OrdersController {
       tx.order.findMany({
         where: {
           tenantId: ctx.tenantId,
+          ...(ctx.branchId ? { branchId: ctx.branchId } : {}),
           ...(q.view === 'active' ? { status: { in: [...ACTIVE] } } : {}),
           ...(q.view === 'today' ? { serviceDate: new Date(localDate(tenant.timezone)) } : {}),
         },
@@ -65,7 +67,7 @@ export class OrdersController {
   @TenantScoped('orders.view')
   async get(@Tenant() ctx: TenantContext, @Param('orderId', ParseUUIDPipe) orderId: string) {
     const order = await this.prisma.withTenant(ctx, (tx) =>
-      tx.order.findFirst({ where: { id: orderId, tenantId: ctx.tenantId }, include: { items: true, payments: true } }),
+      tx.order.findFirst({ where: { id: orderId, tenantId: ctx.tenantId, ...inBranch(ctx) }, include: { items: true, payments: true } }),
     );
     if (!order) throw httpError(HttpStatus.NOT_FOUND, 'ORDER_NOT_FOUND', 'Order not found');
     return order;
@@ -79,7 +81,7 @@ export class OrdersController {
     const tenant = await this.prisma.tenant.findUniqueOrThrow({ where: { id: ctx.tenantId }, select: { timezone: true } });
     return this.prisma.withTenant(ctx, async (tx) => {
       await this.orders.requireModule(tx, ctx.tenantId, SOURCE_MODULE[input.source]);
-      return this.orders.create(tx, ctx, input, localDate(tenant.timezone));
+      return this.orders.create(tx, ctx, { ...input, branchId: ctx.branchId }, localDate(tenant.timezone));
     });
   }
 
@@ -88,6 +90,7 @@ export class OrdersController {
   setStatus(@Tenant() ctx: TenantContext, @Param('orderId', ParseUUIDPipe) orderId: string, @Body() body: unknown) {
     const { status } = parse(StatusSchema, body);
     return this.prisma.withTenant(ctx, async (tx) => {
+      await this.inScope(tx, ctx, orderId);
       const order = await this.orders.transition(tx, ctx, orderId, status);
       if (status === 'SERVED' || status === 'READY') await this.orders.completeIfDone(tx, ctx, order);
       return order;
@@ -99,6 +102,16 @@ export class OrdersController {
   @TenantScoped('orders.cancel')
   cancel(@Tenant() ctx: TenantContext, @Param('orderId', ParseUUIDPipe) orderId: string, @Body() body: unknown) {
     const { reason } = parse(CancelSchema, body);
-    return this.prisma.withTenant(ctx, (tx) => this.orders.transition(tx, ctx, orderId, 'CANCELLED', reason));
+    return this.prisma.withTenant(ctx, async (tx) => {
+      await this.inScope(tx, ctx, orderId);
+      return this.orders.transition(tx, ctx, orderId, 'CANCELLED', reason);
+    });
+  }
+
+  /** With a branch selected, only that branch's orders can be changed. */
+  private async inScope(tx: Tx, ctx: TenantContext, orderId: string) {
+    if (!ctx.branchId) return;
+    const found = await tx.order.count({ where: { id: orderId, tenantId: ctx.tenantId, ...inBranch(ctx) } });
+    if (!found) throw httpError(HttpStatus.NOT_FOUND, 'ORDER_NOT_FOUND', 'Order not found');
   }
 }

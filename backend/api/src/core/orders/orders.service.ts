@@ -6,6 +6,7 @@ import { httpError } from '../../common/http';
 import { EventDispatcher } from '../../integration-engine/event-dispatcher.service';
 import { OutboxService } from '../../integration-engine/outbox.service';
 import { PrismaService, Tx } from '../../prisma/prisma.service';
+import { applyOverride, branchOverrides } from '../menu/branch-pricing';
 import { totals } from './pricing';
 
 export interface CartLine {
@@ -20,11 +21,31 @@ export interface CreateOrderInput {
   type: OrderType;
   source: OrderSource;
   tableId?: string | null;
+  /** Branch taking the order (X-Xeva-Branch, or chosen by the guest). A table's own branch wins. */
+  branchId?: string | null;
   lines: CartLine[];
   customerName?: string;
   customerPhone?: string;
   notes?: string;
   idempotencyKey?: string;
+  deliveryFeePaise?: number;
+  discountPaise?: number;
+  couponCode?: string;
+  pickupAt?: Date;
+  /** Lines priced elsewhere (aggregator orders carry the partner's prices). Skips menu pricing. */
+  priced?: PricedOrderLine[];
+}
+
+export interface PricedOrderLine {
+  menuItemId: string | null;
+  name: string;
+  variantName: string | null;
+  addons: { name: string; pricePaise: number }[];
+  unitPricePaise: number;
+  quantity: number;
+  taxRateBps: number;
+  lineTotalPaise: number;
+  notes: string | null;
 }
 
 export interface Scope {
@@ -33,8 +54,25 @@ export interface Scope {
   userId?: string;
 }
 
+/**
+ * Serialises work on one idempotency key until the transaction ends. Call it before looking for an
+ * existing order: a retry that races the first attempt then waits and finds that order, instead of
+ * repeating side effects (coupon use, payments) and failing on the unique index.
+ */
+export async function lockIdempotencyKey(tx: Tx, tenantId: string, key: string) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`order-key:${tenantId}:${key}`}))`;
+}
+
 /** Which product module an order "comes from", for event routing through the Integration Centre. */
-export const SOURCE_MODULE: Record<OrderSource, string> = { QR: 'online_ordering', WAITER: 'waiter_management', POS: 'pos_billing' };
+export const SOURCE_MODULE: Record<OrderSource, string> = {
+  QR: 'online_ordering',
+  WAITER: 'waiter_management',
+  POS: 'pos_billing',
+  DELIVERY: 'delivery',
+  SWIGGY: 'delivery',
+  ZOMATO: 'delivery',
+  ONLINE: 'online_ordering',
+};
 
 const NEXT: Record<OrderStatus, OrderStatus[]> = {
   PLACED: ['ACCEPTED', 'PREPARING', 'READY', 'CANCELLED'],
@@ -91,13 +129,16 @@ export class OrdersService implements OnModuleInit {
     if (inst?.status !== 'ACTIVE') throw httpError(HttpStatus.FORBIDDEN, 'MODULE_NOT_ACTIVE', `The ${moduleId} product is not active for this restaurant`);
   }
 
-  /** Server-side pricing from the live menu. Client prices are never trusted. */
-  async price(tx: Tx, tenantId: string, lines: CartLine[]) {
+  /** Server-side pricing from the live menu (with the branch's own prices). Client prices are never trusted. */
+  async price(tx: Tx, tenantId: string, lines: CartLine[], branchId?: string | null): Promise<PricedOrderLine[]> {
     const ids = [...new Set(lines.map((l) => l.menuItemId))];
-    const items = await tx.menuItem.findMany({
-      where: { id: { in: ids }, tenantId, deletedAt: null },
-      include: { variants: true, addons: true, category: true },
-    });
+    const overrides = await branchOverrides(tx, tenantId, branchId);
+    const items = (
+      await tx.menuItem.findMany({
+        where: { id: { in: ids }, tenantId, deletedAt: null },
+        include: { variants: true, addons: true, category: true },
+      })
+    ).map((i) => applyOverride(i, overrides.get(i.id)));
     return lines.map((l) => {
       const item = items.find((i) => i.id === l.menuItemId);
       if (!item || !item.isAvailable || !item.category.isActive) {
@@ -128,6 +169,7 @@ export class OrdersService implements OnModuleInit {
 
   async create(tx: Tx, scope: Scope, input: CreateOrderInput, today: string) {
     if (input.idempotencyKey) {
+      await lockIdempotencyKey(tx, scope.tenantId, input.idempotencyKey);
       const existing = await tx.order.findUnique({
         where: { tenantId_idempotencyKey: { tenantId: scope.tenantId, idempotencyKey: input.idempotencyKey } },
         include: { items: true },
@@ -137,12 +179,13 @@ export class OrdersService implements OnModuleInit {
     const table = input.tableId ? await tx.diningTable.findFirst({ where: { id: input.tableId, tenantId: scope.tenantId, isActive: true } }) : null;
     if (input.tableId && !table) throw httpError(HttpStatus.BAD_REQUEST, 'INVALID_TABLE', 'Table not found');
 
-    const priced = await this.price(tx, scope.tenantId, input.lines);
+    const branchId = table?.branchId ?? input.branchId ?? null;
+    const priced = input.priced ?? (await this.price(tx, scope.tenantId, input.lines, branchId));
     const number = await nextNumber(tx, scope.tenantId, 'order', today);
     const order = await tx.order.create({
       data: {
         tenantId: scope.tenantId,
-        branchId: table?.branchId ?? null,
+        branchId,
         serviceDate: new Date(today),
         number,
         label: `#${number}`,
@@ -153,7 +196,9 @@ export class OrdersService implements OnModuleInit {
         customerName: input.customerName,
         customerPhone: input.customerPhone,
         notes: input.notes,
-        ...totals(priced),
+        ...totals(priced, input.discountPaise ?? 0, input.deliveryFeePaise ?? 0),
+        couponCode: input.couponCode,
+        pickupAt: input.pickupAt,
         idempotencyKey: input.idempotencyKey,
         placedById: scope.userId,
         history: [{ status: 'PLACED', at: new Date().toISOString(), by: scope.userId ?? 'customer' }],
@@ -187,7 +232,7 @@ export class OrdersService implements OnModuleInit {
     // "Never paid merely because served" (spec 8): completion needs payment; paid orders need a refund before cancelling.
     if (to === 'COMPLETED' && order.paymentStatus !== 'PAID') throw httpError(HttpStatus.CONFLICT, 'NOT_PAID', `Order ${order.label} is not paid yet`);
     if (to === 'CANCELLED' && order.paymentStatus === 'PAID') throw httpError(HttpStatus.CONFLICT, 'REFUND_FIRST', 'Refund the payment before cancelling');
-    if (to === 'COMPLETED' && order.type === 'DINE_IN' && order.status === 'READY') {
+    if (to === 'COMPLETED' && order.type !== 'TAKEAWAY' && order.status === 'READY') {
       throw httpError(HttpStatus.CONFLICT, 'NOT_SERVED', `Order ${order.label} has not been served yet`);
     }
 

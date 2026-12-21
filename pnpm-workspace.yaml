@@ -9,3 +9,11 @@ onlyBuiltDependencies:
   - "prisma"
   - "@nestjs/core"
   - "esbuild"
+
+# Security patches within the same major version (pnpm audit --prod, Dec 2026).
+# multer: DoS fix (via @nestjs/platform-express). effect: AsyncLocalStorage and ReDoS fixes
+# (via the prisma CLI config loader). postcss: source-map file read fixes (pinned 8.4.31 by next).
+overrides:
+  multer@2: ^2.5.0
+  effect@3: ^3.22.6
+  postcss@8: ^8.5.35

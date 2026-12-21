@@ -30,6 +30,13 @@ import { KitchenController, KitchenService } from './modules/kitchen/kitchen';
 import { PublicOrderController } from './modules/online-ordering/public-order';
 import { PosController } from './modules/pos/pos';
 import { WaiterController } from './modules/waiter/waiter';
+import { MultiBranchController } from './modules/multi-branch/multi-branch';
+import { AggregatorWebhookController, DeliveryController } from './modules/delivery/delivery.controller';
+import { DeliveryService } from './modules/delivery/delivery.service';
+import { ProcurementController } from './modules/procurement/procurement';
+import { StaffController } from './modules/staff/staff';
+import { FinanceController } from './modules/finance/finance';
+import { OffersController } from './modules/pos/offers';
 
 /**
  * Modular monolith (spec 3): one deployable, with core services, the module registry and the
@@ -60,6 +67,13 @@ import { WaiterController } from './modules/waiter/waiter';
     WaiterController,
     PosController,
     PublicOrderController,
+    MultiBranchController,
+    DeliveryController,
+    AggregatorWebhookController,
+    ProcurementController,
+    StaffController,
+    FinanceController,
+    OffersController,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
@@ -72,6 +86,7 @@ import { WaiterController } from './modules/waiter/waiter';
     TokenService,
     OrdersService,
     KitchenService,
+    DeliveryService,
   ],
 })
 export class AppModule implements NestModule {
@@ -80,7 +95,21 @@ export class AppModule implements NestModule {
   }
 }
 
+/**
+ * TRUST_PROXY: how many proxies (or which, e.g. "loopback") sit in front of the API. The web apps
+ * reach the API through Next.js rewrites, so without it every customer appears to come from the
+ * Next server's address and the per-caller limits on public ordering become one limit for the
+ * whole restaurant. Leave unset when the API is reached directly, or X-Forwarded-For could be spoofed.
+ */
+export function trustProxySetting(raw = process.env.TRUST_PROXY): boolean | number | string {
+  const v = raw?.trim();
+  if (!v || v === 'false' || v === '0') return false;
+  if (v === 'true') return true;
+  return /^\d+$/.test(v) ? Number(v) : v;
+}
+
 export function configureApp(app: INestApplication) {
+  app.getHttpAdapter().getInstance().set('trust proxy', trustProxySetting());
   app.setGlobalPrefix('api/v1');
   app.useGlobalFilters(new ErrorFilter());
   app.enableShutdownHooks();

@@ -10,6 +10,9 @@ interface Tracked {
   status: string;
   paymentStatus: string;
   tableCode: string | null;
+  type?: string;
+  pickupAt?: string | null;
+  couponCode?: string | null;
   items: { name: string; variantName: string | null; addons: { name: string }[]; quantity: number; lineTotalPaise: number }[];
   subtotalPaise: number;
   discountPaise: number;
@@ -40,17 +43,20 @@ export default function OrderStatus() {
 
   const d = o.data;
   const rank = d ? RANK[d.status] ?? 0 : 0;
+  const takeaway = d?.type === 'TAKEAWAY';
+  const steps = takeaway ? STEPS.map((s) => (s.key === 'READY' ? { ...s, label: 'Ready for pickup' } : s.key === 'SERVED' ? { ...s, label: 'Picked up' } : s)) : STEPS;
   return (
     <main style={style} className="mx-auto min-h-screen max-w-md px-4 py-8">
       <p className="text-sm text-stone-500">{restaurant?.name}</p>
       {o.error && !d ? <p className="mt-10 text-center text-stone-600">We could not find this order.</p> : !d ? <p className="mt-10 text-center text-stone-500">Loading…</p> : (
         <>
-          <h1 className="mt-1 text-2xl font-semibold">Order {d.label}{d.tableCode ? ` · Table ${d.tableCode}` : ''}</h1>
+          <h1 className="mt-1 text-2xl font-semibold">Order {d.label}{d.tableCode ? ` · Table ${d.tableCode}` : takeaway ? ' · Takeaway' : ''}</h1>
+          {d.pickupAt && <p className="text-sm text-stone-600">Pickup at {new Date(d.pickupAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</p>}
           {d.status === 'CANCELLED' ? (
             <p className="mt-6 rounded-md bg-red-50 p-4 text-red-800">This order was cancelled. Please speak to our staff.</p>
           ) : (
             <ol aria-live="polite" className="mt-6 space-y-3">
-              {STEPS.map((s, i) => (
+              {steps.map((s, i) => (
                 <li key={s.key} className="flex items-center gap-3">
                   <span className={`flex h-7 w-7 items-center justify-center rounded-full text-sm font-semibold ${i <= rank ? 'bg-[var(--brand)] text-white' : 'bg-stone-200 text-stone-500'}`}>{i < rank ? '✓' : i + 1}</span>
                   <span className={i === rank ? 'font-semibold text-stone-900' : i < rank ? 'text-stone-700' : 'text-stone-400'}>{s.label}</span>
@@ -68,11 +74,11 @@ export default function OrderStatus() {
               ))}
             </ul>
             <dl className="mt-3 space-y-1 border-t border-stone-100 pt-3 text-sm">
-              {d.discountPaise > 0 && <div className="flex justify-between"><dt>Discount</dt><dd className="tabular-nums">−{formatPaise(d.discountPaise)}</dd></div>}
+              {d.discountPaise > 0 && <div className="flex justify-between"><dt>Discount{d.couponCode ? ` (${d.couponCode})` : ''}</dt><dd className="tabular-nums">−{formatPaise(d.discountPaise)}</dd></div>}
               <div className="flex justify-between text-stone-600"><dt>GST</dt><dd className="tabular-nums">{formatPaise(d.taxPaise)}</dd></div>
               <div className="flex justify-between font-semibold"><dt>Total</dt><dd className="tabular-nums">{formatPaise(d.totalPaise)}</dd></div>
             </dl>
-            <p className="mt-2 text-xs text-stone-500">{d.paymentStatus === 'PAID' ? 'Paid — thank you!' : 'Pay at the counter or ask for the bill.'}</p>
+            <p className="mt-2 text-xs text-stone-500">{d.paymentStatus === 'PAID' ? 'Paid — thank you!' : takeaway ? 'Pay at the counter when you pick it up.' : 'Pay at the counter or ask for the bill.'}</p>
           </section>
           <button onClick={() => history.back()} className="mt-6 text-sm text-[var(--brand)] hover:underline">Back to menu</button>
         </>

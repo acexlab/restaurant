@@ -19,6 +19,8 @@ export interface MenuItem {
   isAvailable: boolean;
   variants: Option[];
   addons: Option[];
+  /** Central values when a branch is selected and has its own prices. */
+  base?: { pricePaise: number; isAvailable: boolean; variants: Option[] };
 }
 export interface MenuCategory { id: string; name: string; nameMl: string | null; isActive: boolean; items: MenuItem[] }
 export interface Table { id: string; code: string; seats: number; qrToken: string; isActive: boolean; assignedEmployeeId: string | null }
@@ -27,7 +29,10 @@ export interface Payment { id: string; method: string; amountPaise: number; refe
 export interface Order {
   id: string;
   label: string;
-  type: 'DINE_IN' | 'TAKEAWAY';
+  type: 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';
+  deliveryFeePaise?: number;
+  couponCode?: string | null;
+  pickupAt?: string | null;
   source: string;
   status: string;
   paymentStatus: string;
@@ -39,6 +44,7 @@ export interface Order {
   taxPaise: number;
   totalPaise: number;
   invoiceNumber: string | null;
+  branchId?: string | null;
   createdAt: string;
   items: OrderItem[];
   payments?: Payment[];
